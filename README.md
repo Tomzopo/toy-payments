@@ -55,30 +55,30 @@ input.csv ──> input_parser ──> Transaction ──> Engine ──> output
                                       Account + StoredDeposit
 ```
 
-| Module | Role |
-|---|---|
-| `pipeline` | `run` and `process`: the main loop |
-| `summary` | Counts of skipped rows |
-| `input_parser` | CSV rows to `Transaction`s, one `Result` per row |
-| `transaction` | `Transaction` and the row rules |
-| `ids` | `ClientId` and `TransactionId` |
-| `account` | Balances, and the only code that changes them |
-| `transaction_state` | Dispute lifecycle of a deposit |
-| `engine` | Applies each transaction to its account and deposit |
-| `output_writer` | Accounts to CSV |
+| Module              | Role                                                |
+| ------------------- | --------------------------------------------------- |
+| `pipeline`          | `run` and `process`: the main loop                  |
+| `summary`           | Counts of skipped rows                              |
+| `input_parser`      | CSV rows to `Transaction`s, one `Result` per row    |
+| `transaction`       | `Transaction` and the row rules                     |
+| `ids`               | `ClientId` and `TransactionId`                      |
+| `account`           | Balances, and the only code that changes them       |
+| `transaction_state` | Dispute lifecycle of a deposit                      |
+| `engine`            | Applies each transaction to its account and deposit |
+| `output_writer`     | Accounts to CSV                                     |
 
 ### Dependencies
 
-| Crate | Why |
-|---|---|
-| `csv` | Streaming CSV reading and writing |
-| `serde` | Typed row parsing |
-| `rust_decimal` | Exact decimal amounts (floats drift) |
-| `anyhow` | Context on fatal errors |
-| `thiserror` | Error messages on each variant |
-| `clap` | Command-line arguments |
-| `tracing`, `tracing-subscriber` | Debug logging to stderr, compiled out of release builds |
-| `rstest`, `rust_decimal_macros` (dev) | Table-driven tests, `dec!` literals |
+| Crate                                 | Why                                                     |
+| ------------------------------------- | ------------------------------------------------------- |
+| `csv`                                 | Streaming CSV reading and writing                       |
+| `serde`                               | Typed row parsing                                       |
+| `rust_decimal`                        | Exact decimal amounts (floats drift)                    |
+| `anyhow`                              | Context on fatal errors                                 |
+| `thiserror`                           | Error messages on each variant                          |
+| `clap`                                | Command-line arguments                                  |
+| `tracing`, `tracing-subscriber`       | Debug logging to stderr, compiled out of release builds |
+| `rstest`, `rust_decimal_macros` (dev) | Table-driven tests, `dec!` literals                     |
 
 ## Correctness
 
@@ -197,11 +197,20 @@ my direction:
 - **Claude wrote much of the later code, tests and docs** from that
   direction: the test generator and reference model, benchmarks, refactors,
   and drafts of this README.
+- **The large-file example and the benchmarks were very heavily AI
+  written** (`examples/large_file.rs` and `benches/throughput.rs`). I added
+  them to smoke-test my design at scale and out of interest, not as a core
+  part of the solution. They did inform one decision: their memory
+  measurements are why deposits are stored in a `BTreeMap` rather than a
+  `HashMap`.
 - **I reviewed every change** through a pull request before merging, and
   pushed back where I disagreed.
 - **Claims are checked, not trusted.** Behaviour is pinned by unit, golden
   and large-data tests. Mutation checks (deliberately breaking the engine)
   confirmed the tests catch real bugs, and performance figures come from
   runs you can reproduce.
-- **An outside AI review** raised Decimal rounding near its limit, which led
-  to the balance cap.
+- **I also ran a separate review** in Claude on the web, with access to the
+  repo, and brought its findings back here. It caught a stray quote
+  swallowing later rows, a mid-file read failure being treated as a bad row,
+  and Decimal rounding near its limit, which led to `quoting(false)`, the
+  fatal read error and the balance cap.
