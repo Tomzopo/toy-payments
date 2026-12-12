@@ -14,6 +14,15 @@ pub enum ParseError {
     Invalid { line: u64, err: TransactionError },
 }
 
+impl ParseError {
+    /// The input itself couldn't be read (e.g. a disk or network failure), as
+    /// opposed to one bad row. Nothing after this can be trusted, so callers
+    /// should stop instead of skipping it.
+    pub fn is_read_failure(&self) -> bool {
+        matches!(self, Self::Csv(err) if err.is_io_error())
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -42,6 +51,11 @@ pub fn read_transactions<R: io::Read>(
         .trim(Trim::All)
         // Dispute, resolve and chargeback rows may leave off the amount.
         .flexible(true)
+        // Every field is a word or a number, so quoting is never needed. With
+        // quoting on, one stray `"` opens a field that swallows every
+        // following row until the next `"`, silently dropping valid rows. Off,
+        // a quote is just an invalid character in its own row.
+        .quoting(false)
         .from_reader(Lowercase(input));
     // A header that fails to read fails again on the first row, so it's
     // reported there.
@@ -202,6 +216,7 @@ mod tests {
     #[case::non_numeric_amount("deposit, 1, 1, abc")]
     #[case::missing_tx("deposit, 1")]
     #[case::quoted_thousands_separator("deposit,1,1,\"1,000.0\"")]
+    #[case::quoted_amount("deposit,1,1,\"1.0\"")]
     #[case::deposit_without_an_amount("deposit, 1, 1,")]
     #[case::withdrawal_without_an_amount("withdrawal, 1, 1")]
     #[case::dispute_with_an_amount("dispute, 1, 1, 5.0")]
@@ -228,6 +243,18 @@ mod tests {
     fn malformed_field_is_a_csv_error() {
         let result = parse_rows(&["deposit, x, 1, 1.0"]);
         assert!(matches!(result, Err(ParseError::Csv(_))), "{result:?}");
+    }
+
+    #[test]
+    fn stray_quote_only_affects_its_own_row() {
+        let rows = read_transactions(
+            format!("{HEADER_ROW}\ndeposit,1,1,\"5\ndeposit,1,2,10\ndeposit,2,3,7\n").as_bytes(),
+        )
+        .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].is_err());
+        assert_eq!(rows[1].as_ref().ok(), Some(&deposit(1, 2, dec!(10))));
+        assert_eq!(rows[2].as_ref().ok(), Some(&deposit(2, 3, dec!(7))));
     }
 
     #[test]

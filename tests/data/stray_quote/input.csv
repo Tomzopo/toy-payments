@@ -1,0 +1,4 @@
+type, client, tx, amount
+deposit, 1, 1, "5
+deposit, 1, 2, 10.0
+deposit, 2, 3, 7.0
