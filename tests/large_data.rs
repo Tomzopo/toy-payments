@@ -209,22 +209,23 @@ impl Model {
             return false;
         }
 
+        // What the row would change, if the rules allow it: the new balances,
+        // and for dispute rows the deposit's new state.
         let (available, held) = (account.available, account.held);
-        // The new (available, held) if the rules allow the change.
-        let (new_available, new_held) = match kind {
+        let (new_available, new_held, new_state) = match kind {
             Kind::Deposit => {
                 if self.deposits.contains_key(&tx) {
                     self.stats.duplicate_deposit += 1;
                     return false;
                 }
-                (available + amount, held)
+                (available + amount, held, None)
             }
             Kind::Withdrawal => {
                 if available < amount {
                     self.stats.insufficient_funds += 1;
                     return false;
                 }
-                (available - amount, held)
+                (available - amount, held, None)
             }
             Kind::Dispute | Kind::Resolve | Kind::Chargeback => {
                 let Some(deposit) = self.deposits.get(&tx) else {
@@ -237,9 +238,19 @@ impl Model {
                 }
                 let amount = deposit.amount;
                 match (kind, deposit.state) {
-                    (Kind::Dispute, DepositState::Processed) => (available - amount, held + amount),
-                    (Kind::Resolve, DepositState::Disputed) => (available + amount, held - amount),
-                    (Kind::Chargeback, DepositState::Disputed) => (available, held - amount),
+                    (Kind::Dispute, DepositState::Processed) => (
+                        available - amount,
+                        held + amount,
+                        Some(DepositState::Disputed),
+                    ),
+                    (Kind::Resolve, DepositState::Disputed) => (
+                        available + amount,
+                        held - amount,
+                        Some(DepositState::Resolved),
+                    ),
+                    (Kind::Chargeback, DepositState::Disputed) => {
+                        (available, held - amount, Some(DepositState::ChargedBack))
+                    }
                     _ => {
                         self.stats.invalid_transition += 1;
                         return false;
@@ -257,36 +268,27 @@ impl Model {
             return false;
         }
 
-        // Allowed: commit the balances, then the deposit's new state.
+        // Allowed: commit everything.
         account.available = new_available;
         account.held = new_held;
-        match kind {
-            Kind::Deposit => {
-                self.deposits.insert(
-                    tx,
-                    ModelDeposit {
-                        client,
-                        amount,
-                        state: DepositState::Processed,
-                    },
-                );
+        if kind == Kind::Deposit {
+            let state = DepositState::Processed;
+            self.deposits.insert(
+                tx,
+                ModelDeposit {
+                    client,
+                    amount,
+                    state,
+                },
+            );
+        }
+        if let Some(state) = new_state {
+            account.locked = state == DepositState::ChargedBack;
+            if let Some(deposit) = self.deposits.get_mut(&tx) {
+                deposit.state = state;
             }
-            Kind::Withdrawal => {}
-            Kind::Dispute | Kind::Resolve | Kind::Chargeback => {
-                let next = match kind {
-                    Kind::Dispute => DepositState::Disputed,
-                    Kind::Resolve => DepositState::Resolved,
-                    _ => DepositState::ChargedBack,
-                };
-                if next == DepositState::ChargedBack {
-                    account.locked = true;
-                }
-                if next == DepositState::Disputed && new_available < 0 {
-                    self.stats.negative_available += 1;
-                }
-                if let Some(deposit) = self.deposits.get_mut(&tx) {
-                    deposit.state = next;
-                }
+            if state == DepositState::Disputed && new_available < 0 {
+                self.stats.negative_available += 1;
             }
         }
         true
