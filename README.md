@@ -187,9 +187,9 @@ Tests:
 I used Claude Code with Claude Opus 5.5 as a pair programmer, working from
 my direction:
 
-- **I wrote the initial structure myself**: the CLI, transaction types,
-  amount parsing and the streaming input parser, until I had a feel for the
-  design I wanted.
+- **I set up the initial structure** (the CLI, transaction types, amount
+  parsing and the streaming input parser) with small, closely directed help,
+  until I had a feel for the design I wanted.
 - **Design and decisions were mine.** I set the goals (correctness through
   types, streaming, server-ready, clean stdout), chose each business rule in
   [Assumptions](#assumptions), and made the trade-offs, e.g. memory over
