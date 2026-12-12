@@ -115,4 +115,4 @@ deposit, so the memory a run needs can be sized from the number of
 deposits it will store. Leave 20–30% above that for allocator overhead,
 since a container limit counts the process's resident memory, not just
 the heap bytes measured here. Neither map bounds memory on its own; see
-[Limits](../README.md#limits-and-what-id-change-for-production).
+[Limits](../README.md#limits).

@@ -28,7 +28,7 @@ pub struct Engine {
     /// 26–40% less memory than a `HashMap`, which also briefly doubles while
     /// it resizes. With no resize spike, peak memory tracks the deposit count,
     /// which is what a container memory limit needs. Lookups are 16–34%
-    /// slower. Measured in the README.
+    /// slower. Measured in docs/performance.md.
     deposits: BTreeMap<TransactionId, StoredDeposit>,
 }
 
