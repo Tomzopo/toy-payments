@@ -1,6 +1,11 @@
-use anyhow::Result;
+pub mod transaction;
 
-pub fn run() -> Result<()> {
-    println!("Hello, world!");
+use std::path::Path;
+
+use anyhow::Result;
+use tracing::*;
+
+pub fn run(input: &Path) -> Result<()> {
+    debug!("{}", input.display());
     Ok(())
 }
