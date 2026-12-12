@@ -28,11 +28,24 @@ fn stderr(out: &Output) -> &str {
 }
 
 #[test]
-fn writes_accounts_to_stdout_and_nothing_else() {
+fn clean_input_writes_accounts_and_nothing_to_stderr() {
+    let out = toy_payments(&["tests/data/dispute_resolve/input.csv"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), expected("dispute_resolve"));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn skipped_rows_are_summarised_on_stderr_without_verbose() {
+    // The spec example's second withdrawal is rejected for insufficient funds.
     let out = toy_payments(&["tests/data/spec_example/input.csv"]);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), expected("spec_example"));
-    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stderr(&out),
+        "toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build with \
+         --verbose for details)\n"
+    );
 }
 
 #[test]
