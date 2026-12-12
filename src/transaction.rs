@@ -3,6 +3,8 @@ use std::{error, fmt};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Deserializer};
 
+use crate::ids::{ClientId, TransactionId};
+
 /// Number of decimal places amounts are stored and output with.
 pub const AMOUNT_PRECISION: u32 = 4;
 
@@ -14,8 +16,8 @@ const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
 /// A single transaction, read from a `type, client, tx, amount` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
-    pub client: u16,
-    pub tx: u32,
+    pub client: ClientId,
+    pub tx: TransactionId,
     pub kind: TransactionKind,
 }
 
@@ -91,8 +93,8 @@ impl error::Error for TransactionError {}
 pub(crate) struct TransactionRecord {
     #[serde(rename = "type")]
     kind: TransactionType,
-    client: u16,
-    tx: u32,
+    client: ClientId,
+    tx: TransactionId,
     /// Empty or missing for dispute, resolve and chargeback.
     /// Rounded to [`AMOUNT_PRECISION`] decimal places.
     #[serde(default, deserialize_with = "deserialize_amount")]
@@ -195,8 +197,8 @@ mod tests {
     #[case::above_half_rounds_up("withdrawal, 1, 2, 1.00016", withdrawal("1.0002"))]
     fn parses_valid_rows(#[case] row: &str, #[case] kind: TransactionKind) {
         let expected = Transaction {
-            client: 1,
-            tx: 2,
+            client: ClientId(1),
+            tx: TransactionId(2),
             kind,
         };
         assert_eq!(parse(row).expect("valid row"), expected);

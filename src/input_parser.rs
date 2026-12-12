@@ -89,7 +89,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::transaction::TransactionKind::{self, *};
+    use crate::{
+        ids::{ClientId, TransactionId},
+        transaction::TransactionKind::{self, *},
+    };
 
     /// The header exactly as written in the spec.
     const HEADER_ROW: &str = "type, client, tx, amount";
@@ -104,7 +107,11 @@ mod tests {
     }
 
     fn transaction(client: u16, tx: u32, kind: TransactionKind) -> Transaction {
-        Transaction { client, tx, kind }
+        Transaction {
+            client: ClientId(client),
+            tx: TransactionId(tx),
+            kind,
+        }
     }
 
     fn dec(a: &str) -> rust_decimal::Decimal {
