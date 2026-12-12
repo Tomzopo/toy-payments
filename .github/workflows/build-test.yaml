@@ -32,6 +32,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-features
+      # Multi-million-row checks against the reference model; too slow for
+      # debug builds, so they're #[ignore]d and run here in release.
+      - run: cargo test --release --all-features --test large_data -- --ignored
 
   fmt:
     name: Rustfmt
