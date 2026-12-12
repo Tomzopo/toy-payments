@@ -7,7 +7,7 @@ use rstest::rstest;
 ///
 /// Output is sorted by client, so the comparison is exact.
 #[rstest]
-#[case::spec_example("spec_example")]
+#[case::deposits_and_withdrawals("deposits_and_withdrawals")]
 #[case::dispute_resolve("dispute_resolve")]
 #[case::chargeback_locks_account("chargeback_locks_account")]
 #[case::chargeback_after_withdrawal("chargeback_after_withdrawal")]

@@ -153,20 +153,20 @@ mod tests {
     }
 
     #[rstest]
-    #[case::example_from_spec(
+    #[case::deposits_and_withdrawals(
         &[
             "deposit, 1, 1, 1.0",
-            "deposit, 2, 2, 2.0",
-            "deposit, 1, 3, 2.0",
-            "withdrawal, 1, 4, 1.5",
-            "withdrawal, 2, 5, 3.0",
+            "deposit, 2, 2, 4.0",
+            "deposit, 1, 3, 3.0",
+            "withdrawal, 1, 4, 0.5",
+            "withdrawal, 2, 5, 6.0",
         ],
         vec![
             deposit(1, 1, dec!(1.0)),
-            deposit(2, 2, dec!(2.0)),
-            deposit(1, 3, dec!(2.0)),
-            withdrawal(1, 4, dec!(1.5)),
-            withdrawal(2, 5, dec!(3.0)),
+            deposit(2, 2, dec!(4.0)),
+            deposit(1, 3, dec!(3.0)),
+            withdrawal(1, 4, dec!(0.5)),
+            withdrawal(2, 5, dec!(6.0)),
         ],
     )]
     #[case::amount_empty_or_missing(

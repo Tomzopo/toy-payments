@@ -105,20 +105,20 @@ mod tests {
     }
 
     #[test]
-    fn writes_the_spec_example() {
+    fn writes_accounts_sorted_by_client() {
         let accounts = BTreeMap::from([
             (
                 ClientId(2),
-                Account::with_balances(dec!(2.0), dec!(0), false),
+                Account::with_balances(dec!(4.0), dec!(0), false),
             ),
             (
                 ClientId(1),
-                Account::with_balances(dec!(1.5), dec!(0), false),
+                Account::with_balances(dec!(3.5), dec!(0), false),
             ),
         ]);
         assert_eq!(
             write(&accounts),
-            "client,available,held,total,locked\n1,1.5000,0.0000,1.5000,false\n2,2.0000,0.0000,2.\
+            "client,available,held,total,locked\n1,3.5000,0.0000,3.5000,false\n2,4.0000,0.0000,4.\
              0000,false\n"
         );
     }

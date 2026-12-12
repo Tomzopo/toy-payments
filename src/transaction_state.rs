@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Every other combination is an [`InvalidTransition`], which the engine logs
-//! and ignores ("an error on our partner's side"). `Resolved` and
+//! and ignores (a partner error). `Resolved` and
 //! `ChargedBack` are final: a resolved transaction can't be disputed again.
 //!
 //! This only decides whether a transition is allowed. Moving funds between

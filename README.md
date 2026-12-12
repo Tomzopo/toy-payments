@@ -17,8 +17,8 @@ client:
 
 ```text
 client,available,held,total,locked
-1,1.5000,0.0000,1.5000,false
-2,2.0000,0.0000,2.0000,false
+1,3.5000,0.0000,3.5000,false
+2,4.0000,0.0000,4.0000,false
 ```
 
 ### Logging
@@ -133,7 +133,7 @@ wraps it with a file and stdout.
   - one or more engine tests per business rule in [Assumptions](#assumptions).
 - **Golden-file tests** in [`tests/data/`](tests/data). Each case is an
   `input.csv` and the exact `expected.csv`, run through the whole pipeline:
-  the spec example, dispute then resolve, a chargeback locking an account,
+  deposits and withdrawals, dispute then resolve, a chargeback locking an account,
   the withdraw-then-chargeback fraud case, every kind of partner error,
   invalid rows, a stray quote, rejected rows still creating accounts,
   precision, and an empty input. A further test feeds a reader that fails
