@@ -17,6 +17,7 @@ use rstest::rstest;
 #[case::four_decimal_places("four_decimal_places")]
 #[case::header_only("header_only")]
 #[case::stray_quote("stray_quote")]
+#[case::balance_limit("balance_limit")]
 fn golden(#[case] case: &str) {
     let dir = Path::new("tests/data").join(case);
     let input = File::open(dir.join("input.csv")).expect("open input");
@@ -34,6 +35,7 @@ fn golden(#[case] case: &str) {
 #[case::partner_errors("partner_errors_ignored", 0, 7)]
 #[case::invalid_rows("invalid_rows_skipped", 7, 0)]
 #[case::stray_quote("stray_quote", 1, 0)]
+#[case::balance_limit("balance_limit", 0, 2)]
 fn summary_counts_skipped_and_ignored_rows(
     #[case] case: &str,
     #[case] invalid_rows: u64,

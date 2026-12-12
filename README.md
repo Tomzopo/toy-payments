@@ -73,7 +73,7 @@ counting allocator. A scenario name applies to the counts after it:
 | `realistic` (default) | mostly deposits and withdrawals, some disputes and resolves, rare chargebacks | – |
 | `deposits` | every row a deposit with a new tx ID, over every client | memory: every row is stored |
 | `disputes` | half deposits, then disputes and resolves of random earlier deposits | lookups: random access into a large map |
-| `hostile` | every partner error and invalid-row kind, mixed-case types, padded fields, amounts up to 10¹² | correctness, and the rejection paths |
+| `hostile` | every partner error and invalid-row kind, mixed-case types, padded fields, amounts up to 10²⁵ (past the balance limit) | correctness, and the rejection paths |
 
 Transaction IDs ascend by default. `scrambled` gives the counts after it IDs
 in pseudo-random order instead, which the spec allows and which is harder on
@@ -144,8 +144,9 @@ wraps it with a file and stdout.
   deposits and withdrawals, dispute then resolve, a chargeback locking an
   account, the withdraw-then-chargeback fraud case, every kind of partner
   error, invalid rows, a stray quote, rejected rows still creating accounts,
-  precision, and an empty input. A further test feeds a reader that fails
-  partway and checks the run fails without writing anything.
+  precision, the balance limit, and an empty input. A further test feeds a
+  reader that fails partway and checks the run fails without writing
+  anything.
 - **Command-line tests** in [`tests/cli.rs`](tests/cli.rs) run the built
   binary: stdout, the stderr summary, `--verbose`, and exit codes.
 - **Large-data tests** in [`tests/large_data.rs`](tests/large_data.rs).
@@ -158,7 +159,8 @@ wraps it with a file and stdout.
   Every account's final balances, the numbers of invalid and rejected rows,
   and output invariants (sorted clients, 4 decimal places, `total = available
   + held`) must match. The test also fails if the data stops exercising
-  chargebacks, locked accounts, insufficient funds or negative balances.
+  chargebacks, locked accounts, insufficient funds, negative balances or the
+  balance limit.
   5M-row versions are `#[ignore]`d locally and run in CI in release mode.
 
 ## Safety and error handling
@@ -171,9 +173,12 @@ wraps it with a file and stdout.
   exception is the counting allocator in the `large_file` measurement tool,
   which can't be written without it and only forwards to the system
   allocator.
-- **Overflow is an error, not a crash.** `Decimal`'s `+` panics on overflow, so
-  every balance change uses checked arithmetic and is rejected if it, or the
-  resulting total, wouldn't fit.
+- **Balances are capped, never rounded or overflowed.** `Decimal` keeps 4
+  decimal places exactly only up to about 7.9 × 10²⁴; past that its checked
+  arithmetic quietly drops a decimal place and rounds instead of failing, and
+  its `+` panics at 7.9 × 10²⁸. So every balance change uses checked
+  arithmetic and is rejected if available, held or total would go beyond
+  ±10²⁰ (`MAX_BALANCE`), which keeps every balance exact to 4 places.
 - **Every change is all-or-nothing.** If an account or the state machine
   rejects a change, nothing is modified. A dispute checks the deposit exists,
   the client owns it and the transition is allowed, then changes the account,
@@ -248,7 +253,7 @@ wraps it with a file and stdout.
   | realistic | 333 MB | 5.8 s | 1.7 M | 295 MB | 8.2 s | 1.2 M | 235 MB |
   | deposits | 336 MB | 4.4 s | 2.3 M | 494 MB | 6.6 s | 1.5 M | 378 MB |
   | disputes | 291 MB | 6.6 s | 1.5 M | 249 MB | 7.6 s | 1.3 M | 203 MB |
-  | hostile | 325 MB | 7.5 s | 1.3 M | 150 MB | 8.5 s | 1.2 M | 119 MB |
+  | hostile | 325 MB | 7.5 s | 1.3 M | 149 MB | 8.1 s | 1.2 M | 119 MB |
 
   Timings vary by about ±10% between runs on a laptop; peak heap is exact
   and repeatable.
@@ -316,8 +321,16 @@ Where the spec leaves a choice, these follow what a bank would do.
   a thousands separator into a silently wrong amount: `deposit, 1, 1,
   1,000.00` would read as a deposit of 1.
 - Transaction types are case-insensitive (`deposit`, `Deposit`, `DEPOSIT`).
-- Amounts don't contain thousands separators or other grouping characters.
-  A comma one splits the row and makes it invalid (above).
+- Amounts are plain decimal numbers with `.` as the decimal point, e.g.
+  `1`, `1.5`, `0001.2300`. `rust_decimal`'s parser also accepts a few
+  programmer-style variants, which are read as numbers rather than rejected:
+  a leading `+` (`+5`), a missing digit either side of the point (`.5`, `5.`),
+  exponents (`1e3`, `1E-2`), and underscores between digits (`1_000`).
+- Regional and formatted amounts are invalid rows, never reinterpreted: a
+  decimal comma (`1,5`), comma or `.` grouping (`1,000.50`, `1.000,50`; the
+  comma splits the row, see above), spaces or apostrophes (`1 000`,
+  `1'000`), currency symbols or codes (`$5`, `5 USD`), non-ASCII digits, hex,
+  `inf` and `NaN`.
 - Amounts with more than 4 decimal places are rounded to 4 using half-to-even
   (banker's) rounding, which avoids the upward bias of half-up rounding across
   many transactions. Output always has 4 decimal places.
@@ -347,8 +360,9 @@ Where the spec leaves a choice, these follow what a bank would do.
 - A locked account is frozen for review. After a chargeback it rejects every
   later transaction, including deposits, withdrawals and disputes on its other
   deposits.
-- A transaction that would push a balance or total beyond what `Decimal` can
-  represent (about 7.9 × 10²⁸) is rejected.
+- A transaction that would take available, held or total beyond ±10²⁰ is
+  rejected. That's far beyond any real balance, and well inside the range
+  where `Decimal` is exact to 4 decimal places (see Safety).
 
 ### Disputes
 

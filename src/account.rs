@@ -9,7 +9,8 @@ use rust_decimal::Decimal;
 /// balances only change through methods that keep them consistent.
 ///
 /// Every change is all-or-nothing: if any part fails (locked account,
-/// insufficient funds, overflow), the account is left exactly as it was.
+/// insufficient funds, a balance beyond [`MAX_BALANCE`]), the account is left
+/// exactly as it was.
 ///
 /// Balances are signed. Disputing a deposit whose funds were already withdrawn
 /// pushes `available` below zero, and a chargeback can then leave `total`
@@ -23,6 +24,15 @@ pub struct Account {
     locked: bool,
 }
 
+/// The largest balance an account may hold, and the most it may owe: 10²⁰.
+///
+/// `Decimal` holds 28–29 significant digits, so it keeps 4 decimal places
+/// exactly only up to about 7.9 × 10²⁴. Beyond that, `checked_add` doesn't
+/// fail: it quietly drops a decimal place and rounds. Capping available, held
+/// and total far below that keeps every balance exact to 4 places, and 10²⁰
+/// is still far beyond any real balance.
+pub const MAX_BALANCE: Decimal = Decimal::from_parts(0x6310_0000, 0x6BC7_5E2D, 0x5, false, 0);
+
 /// Why an account rejected a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
@@ -30,7 +40,7 @@ pub enum AccountError {
     Locked,
     /// A withdrawal of more than the available funds.
     InsufficientFunds,
-    /// A balance would exceed what [`Decimal`] can represent.
+    /// Available, held or total would go beyond ±[`MAX_BALANCE`].
     Overflow,
 }
 
@@ -47,8 +57,8 @@ impl Account {
 
     /// All funds, available or held.
     pub fn total(&self) -> Decimal {
-        // Can't overflow: `set_balances` rejects any change whose total
-        // wouldn't fit.
+        // Can't overflow or round: `set_balances` keeps it within
+        // `MAX_BALANCE`.
         self.available + self.held
     }
 
@@ -131,8 +141,9 @@ impl Account {
         }
     }
 
-    /// Commits new balances only if both were calculated without overflow and
-    /// their total also fits, so `total()` can never overflow.
+    /// Commits new balances only if available, held and their total are all
+    /// within ±[`MAX_BALANCE`], so every balance stays exact to 4 places and
+    /// `total()` can't overflow. `None` means the arithmetic itself overflowed.
     fn set_balances(
         &mut self,
         available: Option<Decimal>,
@@ -141,7 +152,13 @@ impl Account {
         let (Some(available), Some(held)) = (available, held) else {
             return Err(AccountError::Overflow);
         };
-        available.checked_add(held).ok_or(AccountError::Overflow)?;
+        let total = available.checked_add(held).ok_or(AccountError::Overflow)?;
+        if [available, held, total]
+            .iter()
+            .any(|b| b.abs() > MAX_BALANCE)
+        {
+            return Err(AccountError::Overflow);
+        }
         self.available = available;
         self.held = held;
         Ok(())
@@ -164,7 +181,7 @@ impl fmt::Display for AccountError {
         f.write_str(match self {
             Self::Locked => "account is locked",
             Self::InsufficientFunds => "insufficient available funds",
-            Self::Overflow => "balance would overflow",
+            Self::Overflow => "balance would exceed the 10^20 limit",
         })
     }
 }
@@ -289,6 +306,45 @@ mod tests {
         assert_eq!(change(&mut a, dec!(1)), Err(Locked));
         assert_eq!(a, locked());
     }
+
+    #[test]
+    fn max_balance_is_ten_to_the_twentieth() {
+        assert_eq!(MAX_BALANCE, dec!(100_000_000_000_000_000_000));
+    }
+
+    #[test]
+    fn balance_may_reach_max_exactly() {
+        let mut a = account(MAX_BALANCE - dec!(0.0001), dec!(0));
+        assert_eq!(a.deposit(dec!(0.0001)), Ok(()));
+        assert_eq!(a.available(), MAX_BALANCE);
+    }
+
+    /// Past ~7.9 × 10²⁴, `Decimal` addition rounds instead of failing. Before
+    /// the cap this deposit was accepted and the balance silently gained
+    /// 0.0005, printed with 3 decimal places.
+    #[test]
+    fn deposit_beyond_exact_decimal_range_is_rejected_not_rounded() {
+        let mut a = Account::default();
+        let largest_with_4_places = dec!(7922816251426433759354395.0335);
+        assert_eq!(a.deposit(largest_with_4_places), Err(Overflow));
+        assert_eq!(a, Account::default());
+    }
+
+    #[rstest]
+    #[case::available_above(account(MAX_BALANCE, dec!(0)), Account::deposit as Change)]
+    #[case::total_above(account(dec!(0), MAX_BALANCE), Account::deposit as Change)]
+    #[case::available_below(account(-MAX_BALANCE, dec!(0)), Account::hold as Change)]
+    #[case::held_above(account(dec!(0), MAX_BALANCE), Account::hold as Change)]
+    fn change_past_max_balance_is_rejected_unchanged(
+        #[case] start: Account,
+        #[case] change: Change,
+    ) {
+        let mut a = start.clone();
+        assert_eq!(change(&mut a, dec!(0.0001)), Err(Overflow));
+        assert_eq!(a, start);
+    }
+
+    type Change = fn(&mut Account, Decimal) -> Result<(), AccountError>;
 
     #[test]
     fn deposit_overflow_is_rejected_unchanged() {
