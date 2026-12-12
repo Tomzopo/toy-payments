@@ -75,7 +75,7 @@ pub enum Scenario {
     Disputes,
     /// Worst case for correctness: every kind of partner error and invalid
     /// row, mixed in with valid transactions, with mixed-case types, padded
-    /// fields, missing trailing columns and amounts up to 10¹². See
+    /// fields, missing trailing columns and amounts up to 10²⁵. See
     /// [`Generator::hostile`].
     Hostile,
 }
@@ -244,7 +244,7 @@ impl Generator {
     /// | rows  | kind                                                  |
     /// |-------|-------------------------------------------------------|
     /// | 3,000 | deposit                                               |
-    /// | 1,500 | withdrawal (amounts up to 10¹², so often too much)    |
+    /// | 1,500 | withdrawal (amounts up to 10²⁵, so often too much)    |
     /// |   800 | dispute of an earlier deposit                         |
     /// |   500 | resolve of a disputed deposit                         |
     /// |     1 | chargeback of a disputed deposit                      |
@@ -400,12 +400,17 @@ fn amount(rng: &mut SplitMix64) -> String {
     )
 }
 
-/// A positive amount with 0 to 4 decimal places, usually under 1,000 but one
-/// in ten up to 10¹².
+/// A positive amount with 0 to 4 decimal places: usually under 1,000, about
+/// one in ten up to 10¹², and one in a hundred huge (19 to 25 digits), past
+/// the engine's 10²⁰ balance limit and `Decimal`'s exact range.
 fn big_amount(rng: &mut SplitMix64) -> String {
-    let whole = match rng.next() % 10 {
-        0 => rng.next() % 1_000_000_000_000,
-        _ => rng.next() % 1_000,
+    let whole: u128 = match rng.next() % 100 {
+        0 => {
+            let digits = 19 + rng.below(7) as u32;
+            (u128::from(rng.next()) << 64 | u128::from(rng.next())) % 10_u128.pow(digits)
+        }
+        1..10 => u128::from(rng.next() % 1_000_000_000_000),
+        _ => u128::from(rng.next() % 1_000),
     };
     let decimals = rng.below(5);
     let fraction = rng.next() % 10_u64.pow(decimals as u32);

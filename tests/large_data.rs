@@ -114,8 +114,12 @@ fn check_invariants(output: &str) {
     }
 }
 
+/// The engine's balance limit (10²⁰), in ten-thousandths. Available, held
+/// and total must each stay within ±`LIMIT`.
+const LIMIT: Amount = 10_i128.pow(24);
+
 /// Amounts in ten-thousandths, so arithmetic is exact. `i128` so the hostile
-/// scenario's sums of 10¹² amounts can't overflow.
+/// scenario's amounts of up to 10²⁵ can't overflow.
 type Amount = i128;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,6 +179,8 @@ struct Stats {
     invalid_transition: u64,
     /// Disputes of funds already withdrawn, leaving `available` negative.
     negative_available: u64,
+    /// Changes rejected for taking a balance past ±`LIMIT`.
+    over_limit: u64,
 }
 
 impl Model {
@@ -203,31 +209,25 @@ impl Model {
             return false;
         }
 
-        match kind {
+        let (available, held) = (account.available, account.held);
+        // The new (available, held) if the rules allow the change.
+        let (new_available, new_held) = match kind {
             Kind::Deposit => {
                 if self.deposits.contains_key(&tx) {
                     self.stats.duplicate_deposit += 1;
                     return false;
                 }
-                account.available += amount;
-                self.deposits.insert(
-                    tx,
-                    ModelDeposit {
-                        client,
-                        amount,
-                        state: DepositState::Processed,
-                    },
-                );
+                (available + amount, held)
             }
             Kind::Withdrawal => {
-                if account.available < amount {
+                if available < amount {
                     self.stats.insufficient_funds += 1;
                     return false;
                 }
-                account.available -= amount;
+                (available - amount, held)
             }
             Kind::Dispute | Kind::Resolve | Kind::Chargeback => {
-                let Some(deposit) = self.deposits.get_mut(&tx) else {
+                let Some(deposit) = self.deposits.get(&tx) else {
                     self.stats.unknown_deposit += 1;
                     return false;
                 };
@@ -237,28 +237,55 @@ impl Model {
                 }
                 let amount = deposit.amount;
                 match (kind, deposit.state) {
-                    (Kind::Dispute, DepositState::Processed) => {
-                        account.available -= amount;
-                        account.held += amount;
-                        deposit.state = DepositState::Disputed;
-                        if account.available < 0 {
-                            self.stats.negative_available += 1;
-                        }
-                    }
-                    (Kind::Resolve, DepositState::Disputed) => {
-                        account.held -= amount;
-                        account.available += amount;
-                        deposit.state = DepositState::Resolved;
-                    }
-                    (Kind::Chargeback, DepositState::Disputed) => {
-                        account.held -= amount;
-                        account.locked = true;
-                        deposit.state = DepositState::ChargedBack;
-                    }
+                    (Kind::Dispute, DepositState::Processed) => (available - amount, held + amount),
+                    (Kind::Resolve, DepositState::Disputed) => (available + amount, held - amount),
+                    (Kind::Chargeback, DepositState::Disputed) => (available, held - amount),
                     _ => {
                         self.stats.invalid_transition += 1;
                         return false;
                     }
+                }
+            }
+        };
+
+        let total = new_available + new_held;
+        if [new_available, new_held, total]
+            .iter()
+            .any(|b| b.abs() > LIMIT)
+        {
+            self.stats.over_limit += 1;
+            return false;
+        }
+
+        // Allowed: commit the balances, then the deposit's new state.
+        account.available = new_available;
+        account.held = new_held;
+        match kind {
+            Kind::Deposit => {
+                self.deposits.insert(
+                    tx,
+                    ModelDeposit {
+                        client,
+                        amount,
+                        state: DepositState::Processed,
+                    },
+                );
+            }
+            Kind::Withdrawal => {}
+            Kind::Dispute | Kind::Resolve | Kind::Chargeback => {
+                let next = match kind {
+                    Kind::Dispute => DepositState::Disputed,
+                    Kind::Resolve => DepositState::Resolved,
+                    _ => DepositState::ChargedBack,
+                };
+                if next == DepositState::ChargedBack {
+                    account.locked = true;
+                }
+                if next == DepositState::Disputed && new_available < 0 {
+                    self.stats.negative_available += 1;
+                }
+                if let Some(deposit) = self.deposits.get_mut(&tx) {
+                    deposit.state = next;
                 }
             }
         }
@@ -293,6 +320,7 @@ impl Model {
                     && s.wrong_client > 0
                     && s.invalid_transition > 0
                     && s.negative_available > 0
+                    && s.over_limit > 0
             }
         };
         assert!(
