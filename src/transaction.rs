@@ -1,7 +1,8 @@
-use std::{error, fmt};
+//! A transaction as the engine sees it, and the row rules that turn a CSV
+//! row into one: which types need an amount, and that amounts are positive.
 
 use rust_decimal::{Decimal, RoundingStrategy};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de};
 
 use crate::ids::{ClientId, TransactionId};
 
@@ -14,13 +15,16 @@ pub const AMOUNT_PRECISION: u32 = 4;
 pub const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
 
 /// A single transaction, read from a `type, client, tx, amount` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transaction {
     pub client: ClientId,
-    pub tx: TransactionId,
+    /// The `tx` column.
+    pub id: TransactionId,
     pub kind: TransactionKind,
 }
 
+/// What a transaction does. Deposits and withdrawals carry an amount; the
+/// others refer to an earlier deposit by the transaction's `id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionKind {
     /// Credits the client: available and total increase by `amount`.
@@ -57,35 +61,23 @@ pub enum TransactionKind {
     Chargeback,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a well-formed row isn't a valid transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TransactionError {
     /// A deposit or withdrawal without an amount.
+    #[error("deposits and withdrawals need an amount")]
     MissingAmount,
     /// A dispute, resolve or chargeback with an amount. These reference
     /// another transaction by `tx` instead.
+    #[error("disputes, resolves and chargebacks don't take an amount")]
     UnexpectedAmount,
     /// A deposit or withdrawal whose amount is zero or negative after
     /// rounding to [`AMOUNT_PRECISION`] decimal places. The type gives the
     /// direction, so amounts are always positive. Account balances can still
     /// go negative, e.g. a chargeback on funds already withdrawn.
+    #[error("deposits and withdrawals need a positive amount")]
     NonPositiveAmount,
 }
-
-impl fmt::Display for TransactionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingAmount => f.write_str("deposits and withdrawals need an amount"),
-            Self::UnexpectedAmount => {
-                f.write_str("disputes, resolves and chargebacks don't take an amount")
-            }
-            Self::NonPositiveAmount => {
-                f.write_str("deposits and withdrawals need a positive amount")
-            }
-        }
-    }
-}
-
-impl error::Error for TransactionError {}
 
 /// A CSV row as written, before checking which types carry an amount.
 /// Converted to a [`Transaction`] with `TryFrom`.
@@ -108,16 +100,40 @@ fn deserialize_amount<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>
     Ok(amount.map(|a| a.round_dp_with_strategy(AMOUNT_PRECISION, AMOUNT_ROUNDING)))
 }
 
-/// Matched in lowercase only; the input parser lowercases rows before they
-/// get here.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The `type` column. Matched case-insensitively, so `deposit`, `Deposit`
+/// and `DEPOSIT` are all accepted.
+#[derive(Clone, Copy)]
 enum TransactionType {
     Deposit,
     Withdrawal,
     Dispute,
     Resolve,
     Chargeback,
+}
+
+impl TransactionType {
+    /// Every type, in the order of [`Self::NAMES`].
+    const ALL: [Self; 5] = [
+        Self::Deposit,
+        Self::Withdrawal,
+        Self::Dispute,
+        Self::Resolve,
+        Self::Chargeback,
+    ];
+    const NAMES: &[&str] = &["deposit", "withdrawal", "dispute", "resolve", "chargeback"];
+}
+
+impl<'de> Deserialize<'de> for TransactionType {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Borrowed from the CSV record, so no allocation per row.
+        let name = <&str>::deserialize(d)?;
+        Self::ALL
+            .into_iter()
+            .zip(Self::NAMES)
+            .find(|(_, known)| known.eq_ignore_ascii_case(name))
+            .map(|(kind, _)| kind)
+            .ok_or_else(|| de::Error::unknown_variant(name, Self::NAMES))
+    }
 }
 
 impl TryFrom<TransactionRecord> for Transaction {
@@ -143,7 +159,7 @@ impl TryFrom<TransactionRecord> for Transaction {
 
         Ok(Self {
             client: record.client,
-            tx: record.tx,
+            id: record.tx,
             kind,
         })
     }
@@ -195,7 +211,7 @@ mod tests {
     fn parses_valid_rows(#[case] row: &str, #[case] kind: TransactionKind) {
         let expected = Transaction {
             client: ClientId(1),
-            tx: TransactionId(2),
+            id: TransactionId(2),
             kind,
         };
         assert_eq!(parse(row).expect("valid row"), expected);
