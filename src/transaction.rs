@@ -1,7 +1,10 @@
 use std::{error, fmt};
 
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// Number of decimal places amounts are stored and output with.
+pub const AMOUNT_PRECISION: u32 = 4;
 
 /// A single transaction, read from a `type, client, tx, amount` row.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -78,8 +81,13 @@ struct TransactionRecord {
     client: u16,
     tx: u32,
     /// Empty or missing for dispute, resolve and chargeback.
-    #[serde(default)]
+    /// Rounded to [`AMOUNT_PRECISION`] decimal places.
+    #[serde(default, deserialize_with = "deserialize_amount")]
     amount: Option<Decimal>,
+}
+
+fn deserialize_amount<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
+    Ok(Option::<Decimal>::deserialize(d)?.map(|a| a.round_dp(AMOUNT_PRECISION)))
 }
 
 #[derive(Deserialize)]
