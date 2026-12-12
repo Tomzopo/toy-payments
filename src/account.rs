@@ -42,10 +42,10 @@ impl Account {
     /// Builds an account in any state, for tests that only care about how an
     /// account is read or written, not how it got there.
     #[cfg(test)]
-    pub(crate) fn with_balances(available: &str, held: &str, locked: bool) -> Self {
+    pub(crate) fn with_balances(available: Decimal, held: Decimal, locked: bool) -> Self {
         Self {
-            available: available.parse().expect("valid decimal"),
-            held: held.parse().expect("valid decimal"),
+            available,
+            held,
             locked,
         }
     }
@@ -54,6 +54,7 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
+    use rust_decimal_macros::dec;
 
     use super::*;
 
@@ -67,17 +68,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::available_only("1.5", "0", "1.5")]
-    #[case::held_only("0", "2.25", "2.25")]
-    #[case::both("1.5", "2.25", "3.75")]
-    #[case::negative_available("-10", "10", "0")]
-    #[case::negative_total("-10", "0", "-10")]
+    #[case::available_only(dec!(1.5), dec!(0), dec!(1.5))]
+    #[case::held_only(dec!(0), dec!(2.25), dec!(2.25))]
+    #[case::both(dec!(1.5), dec!(2.25), dec!(3.75))]
+    #[case::negative_available(dec!(-10), dec!(10), dec!(0))]
+    #[case::negative_total(dec!(-10), dec!(0), dec!(-10))]
     fn total_is_available_plus_held(
-        #[case] available: &str,
-        #[case] held: &str,
-        #[case] total: &str,
+        #[case] available: Decimal,
+        #[case] held: Decimal,
+        #[case] total: Decimal,
     ) {
         let account = Account::with_balances(available, held, false);
-        assert_eq!(account.total(), total.parse::<Decimal>().unwrap());
+        assert_eq!(account.total(), total);
     }
 }

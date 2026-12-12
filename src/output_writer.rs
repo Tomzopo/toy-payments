@@ -77,6 +77,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use rstest::rstest;
+    use rust_decimal_macros::dec;
 
     use super::*;
 
@@ -88,9 +89,11 @@ mod tests {
 
     /// Writes a single unlocked account with `available` set and no held
     /// funds, and returns its `available` column.
-    fn written_available(available: &str) -> String {
-        let accounts =
-            BTreeMap::from([(ClientId(1), Account::with_balances(available, "0", false))]);
+    fn written_available(available: Decimal) -> String {
+        let accounts = BTreeMap::from([(
+            ClientId(1),
+            Account::with_balances(available, dec!(0), false),
+        )]);
         let out = write(&accounts);
         let row = out.lines().nth(1).expect("data row");
         row.split(',').nth(1).expect("available column").to_owned()
@@ -99,8 +102,14 @@ mod tests {
     #[test]
     fn writes_the_spec_example() {
         let accounts = BTreeMap::from([
-            (ClientId(2), Account::with_balances("2.0", "0", false)),
-            (ClientId(1), Account::with_balances("1.5", "0", false)),
+            (
+                ClientId(2),
+                Account::with_balances(dec!(2.0), dec!(0), false),
+            ),
+            (
+                ClientId(1),
+                Account::with_balances(dec!(1.5), dec!(0), false),
+            ),
         ]);
         assert_eq!(
             write(&accounts),
@@ -113,8 +122,14 @@ mod tests {
     #[test]
     fn writes_held_funds_negative_balances_and_locked_accounts() {
         let accounts = BTreeMap::from([
-            (ClientId(1), Account::with_balances("-10", "10", false)),
-            (ClientId(2), Account::with_balances("-3.5", "0", true)),
+            (
+                ClientId(1),
+                Account::with_balances(dec!(-10), dec!(10), false),
+            ),
+            (
+                ClientId(2),
+                Account::with_balances(dec!(-3.5), dec!(0), true),
+            ),
         ]);
         assert_eq!(
             write(&accounts),
@@ -133,16 +148,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::integer("1", "1.0000")]
-    #[case::zero("0", "0.0000")]
-    #[case::one_decimal_place("1.5", "1.5000")]
-    #[case::four_decimal_places("1.2345", "1.2345")]
-    #[case::more_than_four_is_rounded("1.23456", "1.2346")]
-    #[case::midpoint_rounds_down_to_even("1.23445", "1.2344")]
-    #[case::midpoint_rounds_up_to_even("1.23455", "1.2346")]
-    #[case::negative("-2.5", "-2.5000")]
-    #[case::trailing_zeros_trimmed_then_padded("3.10000000", "3.1000")]
-    fn amounts_are_written_with_four_decimal_places(#[case] input: &str, #[case] expected: &str) {
+    #[case::integer(dec!(1), "1.0000")]
+    #[case::zero(dec!(0), "0.0000")]
+    #[case::one_decimal_place(dec!(1.5), "1.5000")]
+    #[case::four_decimal_places(dec!(1.2345), "1.2345")]
+    #[case::more_than_four_is_rounded(dec!(1.23456), "1.2346")]
+    #[case::midpoint_rounds_down_to_even(dec!(1.23445), "1.2344")]
+    #[case::midpoint_rounds_up_to_even(dec!(1.23455), "1.2346")]
+    #[case::negative(dec!(-2.5), "-2.5000")]
+    #[case::trailing_zeros_trimmed_then_padded(dec!(3.10000000), "3.1000")]
+    fn amounts_are_written_with_four_decimal_places(
+        #[case] input: Decimal,
+        #[case] expected: &str,
+    ) {
         assert_eq!(written_available(input), expected);
     }
 }

@@ -87,6 +87,8 @@ impl<R: io::Read> io::Read for Lowercase<R> {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
 
     use super::*;
     use crate::{
@@ -114,28 +116,12 @@ mod tests {
         }
     }
 
-    fn dec(a: &str) -> rust_decimal::Decimal {
-        a.parse().expect("valid decimal")
+    fn deposit(client: u16, tx: u32, amount: Decimal) -> Transaction {
+        transaction(client, tx, Deposit { amount })
     }
 
-    fn deposit(client: u16, tx: u32, amount: &str) -> Transaction {
-        transaction(
-            client,
-            tx,
-            Deposit {
-                amount: dec(amount),
-            },
-        )
-    }
-
-    fn withdrawal(client: u16, tx: u32, amount: &str) -> Transaction {
-        transaction(
-            client,
-            tx,
-            Withdrawal {
-                amount: dec(amount),
-            },
-        )
+    fn withdrawal(client: u16, tx: u32, amount: Decimal) -> Transaction {
+        transaction(client, tx, Withdrawal { amount })
     }
 
     fn dispute(client: u16, tx: u32) -> Transaction {
@@ -160,34 +146,34 @@ mod tests {
             "withdrawal, 2, 5, 3.0",
         ],
         vec![
-            deposit(1, 1, "1.0"),
-            deposit(2, 2, "2.0"),
-            deposit(1, 3, "2.0"),
-            withdrawal(1, 4, "1.5"),
-            withdrawal(2, 5, "3.0"),
+            deposit(1, 1, dec!(1.0)),
+            deposit(2, 2, dec!(2.0)),
+            deposit(1, 3, dec!(2.0)),
+            withdrawal(1, 4, dec!(1.5)),
+            withdrawal(2, 5, dec!(3.0)),
         ],
     )]
     #[case::amount_empty_or_missing(
         &["dispute, 1, 1,", "resolve, 1, 1", "chargeback, 1, 1,"],
         vec![dispute(1, 1), resolve(1, 1), chargeback(1, 1)],
     )]
-    #[case::no_whitespace(&["deposit,1,1,1.0"], vec![deposit(1, 1, "1.0")])]
-    #[case::extra_whitespace(&["  deposit ,\t1, 1 ,  1.0  "], vec![deposit(1, 1, "1.0")])]
-    #[case::capitalised_type(&["Deposit, 1, 1, 1.0"], vec![deposit(1, 1, "1.0")])]
-    #[case::uppercase_type(&["WITHDRAWAL, 1, 1, 1.0"], vec![withdrawal(1, 1, "1.0")])]
+    #[case::no_whitespace(&["deposit,1,1,1.0"], vec![deposit(1, 1, dec!(1.0))])]
+    #[case::extra_whitespace(&["  deposit ,\t1, 1 ,  1.0  "], vec![deposit(1, 1, dec!(1.0))])]
+    #[case::capitalised_type(&["Deposit, 1, 1, 1.0"], vec![deposit(1, 1, dec!(1.0))])]
+    #[case::uppercase_type(&["WITHDRAWAL, 1, 1, 1.0"], vec![withdrawal(1, 1, dec!(1.0))])]
     #[case::mixed_case_type(&["ChargeBack, 1, 1"], vec![chargeback(1, 1)])]
-    #[case::whole_number_amount(&["deposit, 1, 1, 5"], vec![deposit(1, 1, "5")])]
-    #[case::leading_and_trailing_zeros(&["deposit, 1, 1, 0001.2300"], vec![deposit(1, 1, "1.23")])]
+    #[case::whole_number_amount(&["deposit, 1, 1, 5"], vec![deposit(1, 1, dec!(5))])]
+    #[case::leading_and_trailing_zeros(&["deposit, 1, 1, 0001.2300"], vec![deposit(1, 1, dec!(1.23))])]
     #[case::whitespace_only_amount(&["dispute, 1, 1,    "], vec![dispute(1, 1)])]
-    #[case::four_decimal_places(&["deposit, 1, 1, 1.2345"], vec![deposit(1, 1, "1.2345")])]
+    #[case::four_decimal_places(&["deposit, 1, 1, 1.2345"], vec![deposit(1, 1, dec!(1.2345))])]
     #[case::max_client_and_tx_ids(
         &["deposit, 65535, 4294967295, 1.0"],
-        vec![deposit(u16::MAX, u32::MAX, "1.0")],
+        vec![deposit(u16::MAX, u32::MAX, dec!(1.0))],
     )]
-    #[case::scientific_notation(&["deposit, 1, 1, 1e3"], vec![deposit(1, 1, "1000")])]
+    #[case::scientific_notation(&["deposit, 1, 1, 1e3"], vec![deposit(1, 1, dec!(1000))])]
     #[case::blank_lines_are_skipped(
         &["deposit, 1, 1, 1.0", "", "deposit, 1, 2, 2.0"],
-        vec![deposit(1, 1, "1.0"), deposit(1, 2, "2.0")],
+        vec![deposit(1, 1, dec!(1.0)), deposit(1, 2, dec!(2.0))],
     )]
     #[case::no_rows(&[], vec![])]
     fn parses_valid_rows(#[case] rows: &[&str], #[case] expected: Vec<Transaction>) {
@@ -202,7 +188,7 @@ mod tests {
     fn accepts_layout_variations(#[case] input: &str) {
         assert_eq!(
             parse(input).expect("input should parse"),
-            vec![deposit(1, 1, "1.0")]
+            vec![deposit(1, 1, dec!(1.0))]
         );
     }
 
@@ -233,7 +219,7 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         assert!(rows[0].is_err(), "bad row should be an error");
-        assert_eq!(rows[1].as_ref().ok(), Some(&deposit(1, 2, "1.0")));
+        assert_eq!(rows[1].as_ref().ok(), Some(&deposit(1, 2, dec!(1.0))));
     }
 
     #[test]

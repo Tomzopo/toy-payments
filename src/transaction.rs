@@ -154,6 +154,7 @@ mod tests {
     use TransactionError::*;
     use TransactionKind::{Chargeback, Dispute, Resolve};
     use rstest::rstest;
+    use rust_decimal_macros::dec;
 
     use super::*;
     use crate::input_parser::ParseError;
@@ -166,21 +167,17 @@ mod tests {
             .expect("one row")
     }
 
-    fn deposit(amount: &str) -> TransactionKind {
-        TransactionKind::Deposit {
-            amount: amount.parse().unwrap(),
-        }
+    fn deposit(amount: Decimal) -> TransactionKind {
+        TransactionKind::Deposit { amount }
     }
 
-    fn withdrawal(amount: &str) -> TransactionKind {
-        TransactionKind::Withdrawal {
-            amount: amount.parse().unwrap(),
-        }
+    fn withdrawal(amount: Decimal) -> TransactionKind {
+        TransactionKind::Withdrawal { amount }
     }
 
     #[rstest]
-    #[case::deposit("deposit, 1, 2, 1.5", deposit("1.5"))]
-    #[case::withdrawal("withdrawal, 1, 2, 1.5", withdrawal("1.5"))]
+    #[case::deposit("deposit, 1, 2, 1.5", deposit(dec!(1.5)))]
+    #[case::withdrawal("withdrawal, 1, 2, 1.5", withdrawal(dec!(1.5)))]
     #[case::dispute("dispute, 1, 2,", Dispute)]
     #[case::dispute_without_amount_column("dispute, 1, 2", Dispute)]
     #[case::resolve("resolve, 1, 2,", Resolve)]
@@ -188,13 +185,13 @@ mod tests {
     // Amounts are parsed exactly, never via f64.
     #[case::full_precision(
         "deposit, 1, 2, 12345678901234567.0001",
-        deposit("12345678901234567.0001")
+        deposit(dec!(12345678901234567.0001))
     )]
-    #[case::scientific_notation("deposit, 1, 2, 1e2", deposit("100"))]
+    #[case::scientific_notation("deposit, 1, 2, 1e2", deposit(dec!(100)))]
     // Amounts are rounded to 4 decimal places, half to even.
-    #[case::half_rounds_down_to_even("deposit, 1, 2, 1.00005", deposit("1.0000"))]
-    #[case::half_rounds_up_to_even("deposit, 1, 2, 1.00015", deposit("1.0002"))]
-    #[case::above_half_rounds_up("withdrawal, 1, 2, 1.00016", withdrawal("1.0002"))]
+    #[case::half_rounds_down_to_even("deposit, 1, 2, 1.00005", deposit(dec!(1.0000)))]
+    #[case::half_rounds_up_to_even("deposit, 1, 2, 1.00015", deposit(dec!(1.0002)))]
+    #[case::above_half_rounds_up("withdrawal, 1, 2, 1.00016", withdrawal(dec!(1.0002)))]
     fn parses_valid_rows(#[case] row: &str, #[case] kind: TransactionKind) {
         let expected = Transaction {
             client: ClientId(1),
