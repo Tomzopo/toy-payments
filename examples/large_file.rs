@@ -4,10 +4,15 @@
 //! cargo run --release --example large_file                  # 1M and 10M rows
 //! cargo run --release --example large_file -- 50000000      # any row counts
 //! cargo run --release --example large_file -- input.csv     # an existing file
+//! cargo run --release --example large_file -- all 10000000  # every scenario
+//! cargo run --release --example large_file -- deposits 10000000 hostile 1000000
 //! ```
 //!
 //! Row counts generate a seeded CSV file in the temp directory (deleted
-//! afterwards), so results are comparable between runs. Each file is processed
+//! afterwards), so results are comparable between runs. A scenario name
+//! (`realistic`, the default, or the worst cases `deposits`, `disputes` and
+//! `hostile`; see `tests/support/generator.rs`) applies to the row counts after
+//! it, and `all` runs each count under every scenario. Each file is processed
 //! once with `process`, reading from disk and discarding the output.
 //!
 //! Peak heap is measured exactly by a counting allocator and only covers
@@ -26,19 +31,16 @@ use anyhow::{Context, Result};
 #[path = "../tests/support/generator.rs"]
 mod generator;
 
+use generator::{Config, Scenario};
+
 const DEFAULT_ROWS: [usize; 2] = [1_000_000, 10_000_000];
 
 fn main() -> Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let inputs: Vec<Input> = if args.is_empty() {
-        DEFAULT_ROWS.into_iter().map(Input::Generate).collect()
-    } else {
-        args.iter().map(|arg| Input::parse(arg)).collect()
-    };
+    let inputs = parse_args(env::args().skip(1));
 
     println!(
-        "{:>12}  {:>9}  {:>8}  {:>10}  {:>8}  {:>10}",
-        "rows", "file", "time", "rows/s", "MB/s", "peak heap"
+        "{:<10}  {:>12}  {:>9}  {:>8}  {:>10}  {:>8}  {:>10}",
+        "scenario", "rows", "file", "time", "rows/s", "MB/s", "peak heap"
     );
     for input in inputs {
         let (path, rows, generated) = input.prepare()?;
@@ -47,33 +49,61 @@ fn main() -> Result<()> {
             // Clean up even if measuring failed.
             let _ = fs::remove_file(&path);
         }
-        println!("{}", result?);
+        println!("{:<10}  {}", input.label(), result?);
     }
     Ok(())
 }
 
+/// Row counts (under the latest scenario named before them), file paths, or
+/// the default sizes if there are no counts or paths.
+fn parse_args(args: impl Iterator<Item = String>) -> Vec<Input> {
+    let mut scenarios = vec![Scenario::Realistic];
+    let mut inputs = Vec::new();
+    for arg in args {
+        if arg == "all" {
+            scenarios = Scenario::ALL.to_vec();
+        } else if let Some(scenario) = Scenario::from_name(&arg) {
+            scenarios = vec![scenario];
+        } else if let Ok(rows) = arg.replace('_', "").parse() {
+            inputs.extend(scenarios.iter().map(|&s| Input::Generate(s, rows)));
+        } else {
+            inputs.push(Input::File(PathBuf::from(arg)));
+        }
+    }
+    if inputs.is_empty() {
+        for rows in DEFAULT_ROWS {
+            inputs.extend(scenarios.iter().map(|&s| Input::Generate(s, rows)));
+        }
+    }
+    inputs
+}
+
 enum Input {
-    Generate(usize),
+    Generate(Scenario, usize),
     File(PathBuf),
 }
 
 impl Input {
-    fn parse(arg: &str) -> Self {
-        match arg.replace('_', "").parse() {
-            Ok(rows) => Self::Generate(rows),
-            Err(_) => Self::File(PathBuf::from(arg)),
+    fn label(&self) -> &str {
+        match self {
+            Self::Generate(scenario, _) => scenario.name(),
+            Self::File(_) => "file",
         }
     }
 
     /// The file to measure, its data row count, and whether it was generated.
     fn prepare(&self) -> Result<(PathBuf, usize, bool)> {
         match self {
-            Self::Generate(rows) => {
-                let path = env::temp_dir().join(format!("toy-payments-{rows}.csv"));
+            Self::Generate(scenario, rows) => {
+                let name = scenario.name();
+                let path = env::temp_dir().join(format!("toy-payments-{name}-{rows}.csv"));
                 let file = File::create(&path)
                     .with_context(|| format!("couldn't create {}", path.display()))?;
-                generator::write_csv(generator::Config::rows(*rows), BufWriter::new(file))
-                    .context("couldn't write generated file")?;
+                generator::write_csv(
+                    Config::rows(*rows).scenario(*scenario),
+                    BufWriter::new(file),
+                )
+                .context("couldn't write generated file")?;
                 Ok((path, *rows, true))
             }
             Self::File(path) => Ok((path.clone(), count_rows(path)?, false)),
