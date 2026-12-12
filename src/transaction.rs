@@ -1,10 +1,15 @@
 use std::{error, fmt};
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Deserializer};
 
 /// Number of decimal places amounts are stored and output with.
 pub const AMOUNT_PRECISION: u32 = 4;
+
+/// How amounts are rounded to [`AMOUNT_PRECISION`]. Half-to-even (banker's)
+/// rounding avoids the upward bias half-up rounding accumulates across many
+/// transactions.
+const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
 
 /// A single transaction, read from a `type, client, tx, amount` row.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -58,6 +63,11 @@ pub enum TransactionError {
     /// A dispute, resolve or chargeback with an amount. These reference
     /// another transaction by `tx` instead.
     UnexpectedAmount,
+    /// A deposit or withdrawal whose amount is zero or negative after
+    /// rounding to [`AMOUNT_PRECISION`] decimal places. The type gives the
+    /// direction, so amounts are always positive. Account balances can still
+    /// go negative, e.g. a chargeback on funds already withdrawn.
+    NonPositiveAmount,
 }
 
 impl fmt::Display for TransactionError {
@@ -66,6 +76,9 @@ impl fmt::Display for TransactionError {
             Self::MissingAmount => f.write_str("deposits and withdrawals need an amount"),
             Self::UnexpectedAmount => {
                 f.write_str("disputes, resolves and chargebacks don't take an amount")
+            }
+            Self::NonPositiveAmount => {
+                f.write_str("deposits and withdrawals need a positive amount")
             }
         }
     }
@@ -86,8 +99,11 @@ struct TransactionRecord {
     amount: Option<Decimal>,
 }
 
+/// Parses the amount from its string form so it never passes through `f64`
+/// (the default `Decimal` impl lets `csv` infer a float), then rounds it.
 fn deserialize_amount<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
-    Ok(Option::<Decimal>::deserialize(d)?.map(|a| a.round_dp(AMOUNT_PRECISION)))
+    let amount: Option<Decimal> = rust_decimal::serde::str_option::deserialize(d)?;
+    Ok(amount.map(|a| a.round_dp_with_strategy(AMOUNT_PRECISION, AMOUNT_ROUNDING)))
 }
 
 #[derive(Deserialize)]
@@ -107,6 +123,9 @@ impl TryFrom<TransactionRecord> for Transaction {
         use TransactionType::*;
 
         let kind = match (record.kind, record.amount) {
+            (Deposit | Withdrawal, Some(amount)) if amount <= Decimal::ZERO => {
+                return Err(TransactionError::NonPositiveAmount);
+            }
             (Deposit, Some(amount)) => TransactionKind::Deposit { amount },
             (Withdrawal, Some(amount)) => TransactionKind::Withdrawal { amount },
             (Deposit | Withdrawal, None) => return Err(TransactionError::MissingAmount),
@@ -128,74 +147,75 @@ impl TryFrom<TransactionRecord> for Transaction {
 
 #[cfg(test)]
 mod tests {
+    use TransactionError::*;
+    use TransactionKind::{Chargeback, Dispute, Resolve};
+    use rstest::rstest;
+
     use super::*;
 
-    fn record(kind: TransactionType, amount: Option<&str>) -> TransactionRecord {
-        TransactionRecord {
-            kind,
+    /// Parses a single CSV row under a `type, client, tx, amount` header.
+    fn parse(row: &str) -> csv::Result<Transaction> {
+        let data = format!("type, client, tx, amount\n{row}\n");
+        csv::ReaderBuilder::new()
+            .trim(csv::Trim::All)
+            .flexible(true)
+            .from_reader(data.as_bytes())
+            .deserialize()
+            .next()
+            .expect("one row")
+    }
+
+    fn deposit(amount: &str) -> TransactionKind {
+        TransactionKind::Deposit {
+            amount: amount.parse().unwrap(),
+        }
+    }
+
+    fn withdrawal(amount: &str) -> TransactionKind {
+        TransactionKind::Withdrawal {
+            amount: amount.parse().unwrap(),
+        }
+    }
+
+    #[rstest]
+    #[case::deposit("deposit, 1, 2, 1.5", deposit("1.5"))]
+    #[case::withdrawal("withdrawal, 1, 2, 1.5", withdrawal("1.5"))]
+    #[case::dispute("dispute, 1, 2,", Dispute)]
+    #[case::dispute_without_amount_column("dispute, 1, 2", Dispute)]
+    #[case::resolve("resolve, 1, 2,", Resolve)]
+    #[case::chargeback("chargeback, 1, 2,", Chargeback)]
+    // Amounts are parsed exactly, never via f64.
+    #[case::full_precision(
+        "deposit, 1, 2, 12345678901234567.0001",
+        deposit("12345678901234567.0001")
+    )]
+    #[case::scientific_notation("deposit, 1, 2, 1e2", deposit("100"))]
+    // Amounts are rounded to 4 decimal places, half to even.
+    #[case::half_rounds_down_to_even("deposit, 1, 2, 1.00005", deposit("1.0000"))]
+    #[case::half_rounds_up_to_even("deposit, 1, 2, 1.00015", deposit("1.0002"))]
+    #[case::above_half_rounds_up("withdrawal, 1, 2, 1.00016", withdrawal("1.0002"))]
+    fn parses_valid_rows(#[case] row: &str, #[case] kind: TransactionKind) {
+        let expected = Transaction {
             client: 1,
             tx: 2,
-            amount: amount.map(|a| a.parse().expect("valid decimal")),
-        }
+            kind,
+        };
+        assert_eq!(parse(row).expect("valid row"), expected);
     }
 
-    fn convert(
-        kind: TransactionType,
-        amount: Option<&str>,
-    ) -> Result<TransactionKind, TransactionError> {
-        Transaction::try_from(record(kind, amount)).map(|t| {
-            assert_eq!((t.client, t.tx), (1, 2));
-            t.kind
-        })
-    }
-
-    #[test]
-    fn deposit_and_withdrawal_carry_their_amount() {
-        let amount = Decimal::new(15, 1);
-        assert_eq!(
-            convert(TransactionType::Deposit, Some("1.5")),
-            Ok(TransactionKind::Deposit { amount })
-        );
-        assert_eq!(
-            convert(TransactionType::Withdrawal, Some("1.5")),
-            Ok(TransactionKind::Withdrawal { amount })
-        );
-    }
-
-    #[test]
-    fn deposit_and_withdrawal_need_an_amount() {
-        for kind in [TransactionType::Deposit, TransactionType::Withdrawal] {
-            assert_eq!(convert(kind, None), Err(TransactionError::MissingAmount));
-        }
-    }
-
-    #[test]
-    fn dispute_resolve_and_chargeback_have_no_amount() {
-        assert_eq!(
-            convert(TransactionType::Dispute, None),
-            Ok(TransactionKind::Dispute)
-        );
-        assert_eq!(
-            convert(TransactionType::Resolve, None),
-            Ok(TransactionKind::Resolve)
-        );
-        assert_eq!(
-            convert(TransactionType::Chargeback, None),
-            Ok(TransactionKind::Chargeback)
-        );
-    }
-
-    #[test]
-    fn dispute_resolve_and_chargeback_reject_an_amount() {
-        for kind in [
-            TransactionType::Dispute,
-            TransactionType::Resolve,
-            TransactionType::Chargeback,
-        ] {
-            assert_eq!(
-                convert(kind, Some("1.0")),
-                Err(TransactionError::UnexpectedAmount)
-            );
-        }
+    #[rstest]
+    #[case::deposit_without_amount("deposit, 1, 2,", MissingAmount)]
+    #[case::withdrawal_without_amount_column("withdrawal, 1, 2", MissingAmount)]
+    #[case::dispute_with_amount("dispute, 1, 2, 1.0", UnexpectedAmount)]
+    #[case::resolve_with_amount("resolve, 1, 2, 1.0", UnexpectedAmount)]
+    #[case::chargeback_with_amount("chargeback, 1, 2, 1.0", UnexpectedAmount)]
+    #[case::zero("withdrawal, 1, 2, 0", NonPositiveAmount)]
+    #[case::rounds_to_zero("deposit, 1, 2, 0.00004", NonPositiveAmount)]
+    #[case::negative("deposit, 1, 2, -1.5", NonPositiveAmount)]
+    #[case::smallest_negative("withdrawal, 1, 2, -0.0001", NonPositiveAmount)]
+    fn rejects_invalid_rows(#[case] row: &str, #[case] expected: TransactionError) {
+        // csv only keeps the error's message, so match on that.
+        let err = parse(row).expect_err("invalid row");
+        assert!(err.to_string().contains(&expected.to_string()), "{err}");
     }
 }
