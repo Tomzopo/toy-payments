@@ -1,0 +1,9 @@
+[package]
+name = "toy-payments"
+version = "0.1.0"
+edition = "2024"
+authors = ["Thomas 'Tomzopo' Stewart <thomas.stewart0494@gmail.com>"]
+
+[dependencies]
+csv = "1.4.0"
+serde = "1.0.230"
