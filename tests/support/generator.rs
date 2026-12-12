@@ -17,6 +17,9 @@ pub struct Config {
     pub clients: u16,
     pub seed: u64,
     pub scenario: Scenario,
+    /// Transaction IDs in pseudo-random order instead of ascending. The spec
+    /// only promises IDs are unique, and ascending IDs flatter ordered maps.
+    pub scrambled_ids: bool,
 }
 
 impl Config {
@@ -27,11 +30,31 @@ impl Config {
             clients: u16::MAX,
             seed: 0x5EED,
             scenario: Scenario::Realistic,
+            scrambled_ids: false,
         }
     }
 
     pub fn scenario(self, scenario: Scenario) -> Self {
         Self { scenario, ..self }
+    }
+
+    pub fn scrambled_ids(self) -> Self {
+        Self {
+            scrambled_ids: true,
+            ..self
+        }
+    }
+
+    /// The transaction ID of the `n`th generated transaction (from 1).
+    /// Scrambling multiplies by an odd constant, wrapping at 2³², which maps
+    /// every `u32` to a different one, so IDs stay unique.
+    fn tx_id(&self, n: usize) -> u32 {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        if self.scrambled_ids {
+            n.wrapping_mul(0x9E37_79B1)
+        } else {
+            n
+        }
     }
 }
 
@@ -122,12 +145,12 @@ pub fn write_csv(config: Config, mut out: impl Write) -> io::Result<()> {
         withdrawals: Vec::new(),
     };
     for i in 0..config.rows {
-        let tx = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let tx = config.tx_id(i + 1);
         match config.scenario {
             Scenario::Realistic => generator.realistic(&mut out, tx),
             Scenario::Deposits => generator.deposits(&mut out, i, tx),
             Scenario::Disputes => generator.disputes(&mut out, i, tx),
-            Scenario::Hostile => generator.hostile(&mut out, tx),
+            Scenario::Hostile => generator.hostile(&mut out, i, tx),
         }?;
     }
     Ok(())
@@ -241,7 +264,7 @@ impl Generator {
     /// random spaces and tabs around its fields, and dispute-type rows
     /// randomly drop the trailing amount column. None of that makes a row
     /// invalid.
-    fn hostile(&mut self, out: &mut impl Write, tx: u32) -> io::Result<()> {
+    fn hostile(&mut self, out: &mut impl Write, i: usize, tx: u32) -> io::Result<()> {
         let client = self.random_client();
         let roll = self.rng.next() % 10_000;
         let clients = self.config.clients;
@@ -271,8 +294,9 @@ impl Generator {
                 row("deposit", client, old_tx, Some(big_amount(rng)))
             }
             6_300..6_800 => {
-                // Above every generated tx ID, so never a real deposit.
-                let unknown = u32::MAX - tx;
+                // The ID a later row would get if there were twice as many,
+                // so never a real deposit.
+                let unknown = self.config.tx_id(self.config.rows + i + 1);
                 dispute_row(any_dispute_kind(rng), client, unknown, rng)
             }
             6_800..7_300 if !self.deposits.is_empty() && clients > 1 => {

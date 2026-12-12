@@ -35,6 +35,8 @@ use rstest::rstest;
 #[case::disputes(Config::rows(100_000).scenario(Scenario::Disputes))]
 #[case::hostile(Config::rows(100_000).scenario(Scenario::Hostile))]
 #[case::hostile_few_clients(Config { clients: 50, ..Config::rows(100_000).scenario(Scenario::Hostile) })]
+#[case::realistic_scrambled_ids(Config::rows(100_000).scrambled_ids())]
+#[case::hostile_scrambled_ids(Config::rows(100_000).scenario(Scenario::Hostile).scrambled_ids())]
 fn matches_reference_model(#[case] config: Config) {
     check(config);
 }

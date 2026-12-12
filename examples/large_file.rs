@@ -6,13 +6,16 @@
 //! cargo run --release --example large_file -- input.csv     # an existing file
 //! cargo run --release --example large_file -- all 10000000  # every scenario
 //! cargo run --release --example large_file -- deposits 10000000 hostile 1000000
+//! cargo run --release --example large_file -- scrambled all 10000000
 //! ```
 //!
 //! Row counts generate a seeded CSV file in the temp directory (deleted
 //! afterwards), so results are comparable between runs. A scenario name
 //! (`realistic`, the default, or the worst cases `deposits`, `disputes` and
 //! `hostile`; see `tests/support/generator.rs`) applies to the row counts after
-//! it, and `all` runs each count under every scenario. Each file is processed
+//! it, and `all` runs each count under every scenario. `scrambled` gives the
+//! counts after it transaction IDs in pseudo-random rather than ascending
+//! order. Each file is processed
 //! once with `process`, reading from disk and discarding the output.
 //!
 //! Peak heap is measured exactly by a counting allocator and only covers
@@ -58,53 +61,64 @@ fn main() -> Result<()> {
 /// the default sizes if there are no counts or paths.
 fn parse_args(args: impl Iterator<Item = String>) -> Vec<Input> {
     let mut scenarios = vec![Scenario::Realistic];
+    let mut scrambled = false;
     let mut inputs = Vec::new();
+    let config = |scenario, rows, scrambled| {
+        let config = Config::rows(rows).scenario(scenario);
+        Input::Generate(if scrambled {
+            config.scrambled_ids()
+        } else {
+            config
+        })
+    };
     for arg in args {
-        if arg == "all" {
+        if arg == "scrambled" {
+            scrambled = true;
+        } else if arg == "all" {
             scenarios = Scenario::ALL.to_vec();
         } else if let Some(scenario) = Scenario::from_name(&arg) {
             scenarios = vec![scenario];
         } else if let Ok(rows) = arg.replace('_', "").parse() {
-            inputs.extend(scenarios.iter().map(|&s| Input::Generate(s, rows)));
+            inputs.extend(scenarios.iter().map(|&s| config(s, rows, scrambled)));
         } else {
             inputs.push(Input::File(PathBuf::from(arg)));
         }
     }
     if inputs.is_empty() {
         for rows in DEFAULT_ROWS {
-            inputs.extend(scenarios.iter().map(|&s| Input::Generate(s, rows)));
+            inputs.extend(scenarios.iter().map(|&s| config(s, rows, scrambled)));
         }
     }
     inputs
 }
 
 enum Input {
-    Generate(Scenario, usize),
+    Generate(Config),
     File(PathBuf),
 }
 
 impl Input {
-    fn label(&self) -> &str {
+    fn label(&self) -> String {
         match self {
-            Self::Generate(scenario, _) => scenario.name(),
-            Self::File(_) => "file",
+            Self::Generate(config) if config.scrambled_ids => {
+                format!("{}*", config.scenario.name())
+            }
+            Self::Generate(config) => config.scenario.name().to_string(),
+            Self::File(_) => "file".to_string(),
         }
     }
 
     /// The file to measure, its data row count, and whether it was generated.
     fn prepare(&self) -> Result<(PathBuf, usize, bool)> {
         match self {
-            Self::Generate(scenario, rows) => {
-                let name = scenario.name();
+            Self::Generate(config) => {
+                let (name, rows) = (config.scenario.name(), config.rows);
                 let path = env::temp_dir().join(format!("toy-payments-{name}-{rows}.csv"));
                 let file = File::create(&path)
                     .with_context(|| format!("couldn't create {}", path.display()))?;
-                generator::write_csv(
-                    Config::rows(*rows).scenario(*scenario),
-                    BufWriter::new(file),
-                )
-                .context("couldn't write generated file")?;
-                Ok((path, *rows, true))
+                generator::write_csv(*config, BufWriter::new(file))
+                    .context("couldn't write generated file")?;
+                Ok((path, rows, true))
             }
             Self::File(path) => Ok((path.clone(), count_rows(path)?, false)),
         }

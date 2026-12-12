@@ -1,7 +1,7 @@
 //! Applies transactions to client accounts, one at a time.
 
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     error, fmt,
 };
 
@@ -25,9 +25,12 @@ pub struct Engine {
     /// comparisons, no slower in practice than hashing. Memory grows with the
     /// clients actually seen.
     accounts: BTreeMap<ClientId, Account>,
-    /// Only deposits can be disputed, so only deposits are kept. Never
-    /// iterated, and may hold millions of entries, so a `HashMap`.
-    deposits: HashMap<TransactionId, StoredDeposit>,
+    /// Only deposits can be disputed, so only deposits are kept. They may
+    /// number in the billions, so this is chosen for memory over speed: a
+    /// `BTreeMap` grows a node at a time and, with IDs in any order, uses
+    /// 26–40% less memory than a `HashMap`, which also briefly doubles while
+    /// it resizes. Lookups are 16–34% slower. Measured in the README.
+    deposits: BTreeMap<TransactionId, StoredDeposit>,
 }
 
 /// What a later dispute, resolve or chargeback needs to know about a deposit.
