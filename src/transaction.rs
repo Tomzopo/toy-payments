@@ -11,7 +11,7 @@ pub const AMOUNT_PRECISION: u32 = 4;
 /// How amounts are rounded to [`AMOUNT_PRECISION`]. Half-to-even (banker's)
 /// rounding avoids the upward bias half-up rounding accumulates across many
 /// transactions.
-const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
+pub const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
 
 /// A single transaction, read from a `type, client, tx, amount` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
