@@ -238,6 +238,12 @@ Where the spec leaves a choice, these follow what a bank would do.
 - Invalid rows (unknown type, bad or missing amount, missing client or tx
   column, IDs out of range) are skipped and logged, and the rest of the file
   is still processed.
+- An invalid row doesn't lock, or otherwise affect, the client it seems to
+  name. If a row fails to parse, none of its fields can be trusted, including
+  the client ID, so locking could freeze the wrong account. Locking can't be
+  undone and the spec only locks on a chargeback, so a formatting error from a
+  partner shouldn't freeze a client. An invalid row also doesn't create an
+  account.
 
 ### Accounts
 

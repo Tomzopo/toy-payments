@@ -32,7 +32,7 @@ fn golden(#[case] case: &str) {
 #[rstest]
 #[case::clean("dispute_resolve", 0, 0)]
 #[case::partner_errors("partner_errors_ignored", 0, 7)]
-#[case::invalid_rows("invalid_rows_skipped", 4, 0)]
+#[case::invalid_rows("invalid_rows_skipped", 5, 0)]
 #[case::stray_quote("stray_quote", 1, 0)]
 fn summary_counts_skipped_and_ignored_rows(
     #[case] case: &str,
