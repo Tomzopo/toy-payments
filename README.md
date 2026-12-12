@@ -236,6 +236,19 @@ wraps it with a file and stdout.
     at 1.26 GB, against 1.42 GB. Ascending IDs also flatter the `BTreeMap`'s
     speed, since every insert lands in the last node. Throughput stays above
     1.2M rows/s either way.
+
+    **Predictable peak memory is the deciding point when running under a
+    memory limit**, e.g. in a container. A limit is enforced against peak
+    usage: the process is killed the moment it crosses, even briefly. A
+    `HashMap` can sit well under the limit and then cross it during one
+    resize, at a point that depends on the exact deposit count, so it needs
+    about twice its steady usage as headroom. A `BTreeMap` has no resize
+    spike: its peak is its current size, about 38–49 bytes per stored
+    deposit, so the memory a run needs can be sized from the number of
+    deposits it will store. Leave 20–30% above that for allocator overhead,
+    since a container limit counts the process's resident memory, not just
+    the heap bytes measured here. Neither map bounds memory on its own; see
+    Limits.
 - **Measured** with `cargo run --release --example large_file` on an Apple
   Silicon laptop:
 
