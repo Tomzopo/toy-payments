@@ -3,6 +3,7 @@ pub mod ids;
 pub mod input_parser;
 pub mod output_writer;
 pub mod transaction;
+pub mod transaction_state;
 
 use std::{fs::File, path::Path};
 
