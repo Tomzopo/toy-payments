@@ -156,9 +156,33 @@ pub fn write_csv(config: Config, mut out: impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// A row before formatting: type, client, tx, and the amount column (`None`
-/// leaves the column off entirely).
-type Row = (String, String, String, Option<String>);
+/// A `Hostile` row before formatting. Fields are strings so they can hold
+/// invalid values, like a client ID that doesn't fit a `u16`.
+struct Row {
+    kind: String,
+    client: String,
+    tx: String,
+    /// `None` leaves the amount column off entirely.
+    amount: Option<String>,
+}
+
+impl Row {
+    fn new(kind: &str, client: u16, tx: u32, amount: Option<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            client: client.to_string(),
+            tx: tx.to_string(),
+            amount,
+        }
+    }
+
+    /// A dispute, resolve or chargeback, with an empty amount column or none
+    /// at all (both valid).
+    fn dispute(kind: &str, client: u16, tx: u32, rng: &mut SplitMix64) -> Self {
+        let amount = (rng.next() % 2 == 0).then(String::new);
+        Self::new(kind, client, tx, amount)
+    }
+}
 
 /// Row-by-row state: the (tx, client) of earlier rows, so later ones can refer
 /// to them.
@@ -267,48 +291,75 @@ impl Generator {
     fn hostile(&mut self, out: &mut impl Write, i: usize, tx: u32) -> io::Result<()> {
         let client = self.random_client();
         let roll = self.rng.next() % 10_000;
-        let clients = self.config.clients;
-        let rng = &mut self.rng;
+        let row = match roll {
+            0..5_801 => self.hostile_valid(roll, client, tx),
+            5_801..8_600 => self.hostile_partner_error(roll, client, i),
+            _ => self.hostile_invalid(roll, client, tx),
+        };
+        // Deposits, and any roll whose pool is still empty.
+        let row = row.unwrap_or_else(|| {
+            self.deposits.push((tx, client));
+            Row::new("deposit", client, tx, Some(big_amount(&mut self.rng)))
+        });
+        self.write_with_noise(out, row)
+    }
 
-        let row: Row = match roll {
+    /// Valid transactions (rolls 0–5,800). `None` for a deposit.
+    fn hostile_valid(&mut self, roll: u64, client: u16, tx: u32) -> Option<Row> {
+        let rng = &mut self.rng;
+        Some(match roll {
             1_500..3_000 => {
                 self.withdrawals.push((tx, client));
-                row("withdrawal", client, tx, Some(big_amount(rng)))
+                Row::new("withdrawal", client, tx, Some(big_amount(rng)))
             }
             4_500..5_300 if !self.deposits.is_empty() => {
                 let (tx, client) = take_random(&mut self.deposits, rng);
                 self.disputed.push((tx, client));
-                dispute_row("dispute", client, tx, rng)
+                Row::dispute("dispute", client, tx, rng)
             }
             5_300..5_800 if !self.disputed.is_empty() => {
                 let (tx, client) = take_random(&mut self.disputed, rng);
                 self.resolved.push((tx, client));
-                dispute_row("resolve", client, tx, rng)
+                Row::dispute("resolve", client, tx, rng)
             }
             5_800 if !self.disputed.is_empty() => {
                 let (tx, client) = take_random(&mut self.disputed, rng);
-                dispute_row("chargeback", client, tx, rng)
+                Row::dispute("chargeback", client, tx, rng)
             }
+            _ => return None,
+        })
+    }
+
+    /// Well-formed rows the engine must reject (rolls 5,801–8,599). `None`
+    /// if there's nothing earlier to refer to yet.
+    fn hostile_partner_error(&mut self, roll: u64, client: u16, i: usize) -> Option<Row> {
+        let clients = self.config.clients;
+        let rng = &mut self.rng;
+        Some(match roll {
+            // Duplicate: an earlier deposit's ID.
             5_801..6_300 if !self.deposits.is_empty() => {
                 let (old_tx, _) = pick_random(&self.deposits, rng);
-                row("deposit", client, old_tx, Some(big_amount(rng)))
+                Row::new("deposit", client, old_tx, Some(big_amount(rng)))
             }
+            // Unknown: the ID a later row would get if there were twice as
+            // many, so never a real deposit.
             6_300..6_800 => {
-                // The ID a later row would get if there were twice as many,
-                // so never a real deposit.
                 let unknown = self.config.tx_id(self.config.rows + i + 1);
-                dispute_row(any_dispute_kind(rng), client, unknown, rng)
+                Row::dispute(any_dispute_kind(rng), client, unknown, rng)
             }
+            // Wrong client: someone else's deposit.
             6_800..7_300 if !self.deposits.is_empty() && clients > 1 => {
                 let (tx, owner) = pick_random(&self.deposits, rng);
                 let other = owner % clients + 1;
-                dispute_row(any_dispute_kind(rng), other, tx, rng)
+                Row::dispute(any_dispute_kind(rng), other, tx, rng)
             }
+            // Invalid transition: resolve or charge back an undisputed deposit.
             7_300..7_800 if !self.deposits.is_empty() => {
                 let (tx, client) = pick_random(&self.deposits, rng);
                 let kind = ["resolve", "chargeback"][rng.below(2)];
-                dispute_row(kind, client, tx, rng)
+                Row::dispute(kind, client, tx, rng)
             }
+            // Invalid transition: dispute a disputed or resolved deposit.
             7_800..8_300 if !self.disputed.is_empty() || !self.resolved.is_empty() => {
                 let use_resolved =
                     self.disputed.is_empty() || (!self.resolved.is_empty() && rng.next() % 2 == 0);
@@ -318,15 +369,25 @@ impl Generator {
                     &self.disputed
                 };
                 let (tx, client) = pick_random(pool, rng);
-                dispute_row("dispute", client, tx, rng)
+                Row::dispute("dispute", client, tx, rng)
             }
+            // Not a deposit: dispute a withdrawal.
             8_300..8_600 if !self.withdrawals.is_empty() => {
                 let (tx, client) = pick_random(&self.withdrawals, rng);
-                dispute_row("dispute", client, tx, rng)
+                Row::dispute("dispute", client, tx, rng)
             }
+            _ => return None,
+        })
+    }
+
+    /// Rows that aren't valid transactions at all (rolls 8,600–9,999). `None`
+    /// if there's nothing earlier to refer to yet.
+    fn hostile_invalid(&mut self, roll: u64, client: u16, tx: u32) -> Option<Row> {
+        let rng = &mut self.rng;
+        Some(match roll {
             8_600..9_000 => {
                 let kind = ["transfer", "refund", "deposits", "", "withdraw"][rng.below(5)];
-                row(kind, client, tx, Some(amount(rng)))
+                Row::new(kind, client, tx, Some(amount(rng)))
             }
             9_000..9_400 => {
                 let kind = ["deposit", "withdrawal"][rng.below(2)];
@@ -334,48 +395,40 @@ impl Generator {
                     "0", "0.0000", "-5.0", "", "abc", "1.2.3", "1,000.00", "1.0,",
                 ][rng.below(8)];
                 let amount = (rng.next() % 4 != 0).then(|| bad.to_string());
-                row(kind, client, tx, amount)
+                Row::new(kind, client, tx, amount)
             }
             9_400..9_700 => {
-                let (client, tx) = if rng.next() % 2 == 0 {
-                    ("65536".to_string(), tx.to_string())
+                let mut row = Row::new("deposit", client, tx, None);
+                if rng.next() % 2 == 0 {
+                    row.client = "65536".into();
                 } else {
-                    (client.to_string(), "4294967296".to_string())
-                };
-                ("deposit".into(), client, tx, Some(amount(rng)))
+                    row.tx = "4294967296".into();
+                }
+                row.amount = Some(amount(rng));
+                row
             }
             9_700..10_000 if !self.deposits.is_empty() => {
                 let (tx, client) = pick_random(&self.deposits, rng);
-                row(any_dispute_kind(rng), client, tx, Some(amount(rng)))
+                Row::new(any_dispute_kind(rng), client, tx, Some(amount(rng)))
             }
-            // Deposits, and any roll whose pool is still empty.
-            _ => {
-                self.deposits.push((tx, client));
-                row("deposit", client, tx, Some(big_amount(rng)))
-            }
-        };
+            _ => return None,
+        })
+    }
 
-        let (kind, client, tx, amount) = row;
+    /// Writes `row` with random letter case in its type and random spaces and
+    /// tabs around each field, none of which makes it invalid.
+    fn write_with_noise(&mut self, out: &mut impl Write, row: Row) -> io::Result<()> {
         let rng = &mut self.rng;
-        let kind = random_case(&kind, rng);
+        let kind = random_case(&row.kind, rng);
+        let (client, tx) = (row.client, row.tx);
         let [a, b, c, d, e, f] = std::array::from_fn(|_| pad(rng));
         write!(out, "{a}{kind}{b},{c}{client}{d},{e}{tx}{f}")?;
-        if let Some(amount) = amount {
+        if let Some(amount) = row.amount {
             let [a, b] = std::array::from_fn(|_| pad(rng));
             write!(out, ",{a}{amount}{b}")?;
         }
         writeln!(out)
     }
-}
-
-fn row(kind: &str, client: u16, tx: u32, amount: Option<String>) -> Row {
-    (kind.into(), client.to_string(), tx.to_string(), amount)
-}
-
-/// A dispute-type row, with an empty amount column or none at all.
-fn dispute_row(kind: &str, client: u16, tx: u32, rng: &mut SplitMix64) -> Row {
-    let amount = (rng.next() % 2 == 0).then(String::new);
-    row(kind, client, tx, amount)
 }
 
 fn any_dispute_kind(rng: &mut SplitMix64) -> &'static str {

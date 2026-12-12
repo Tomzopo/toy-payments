@@ -1,3 +1,7 @@
+//! Golden-file tests: each case in `tests/data/<case>/` is an input file and
+//! the exact output expected from it, plus the run summary counts and a
+//! reader that fails partway.
+
 use std::{fs, fs::File, path::Path};
 
 use rstest::rstest;
