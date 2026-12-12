@@ -236,22 +236,22 @@ mod tests {
     fn deposits_and_withdrawals_update_available_and_total() {
         let engine = engine_with([
             deposit(1, 1, dec!(1.0)),
-            deposit(2, 2, dec!(2.0)),
-            deposit(1, 3, dec!(2.0)),
-            withdrawal(1, 4, dec!(1.5)),
+            deposit(2, 2, dec!(4.0)),
+            deposit(1, 3, dec!(3.0)),
+            withdrawal(1, 4, dec!(0.5)),
         ]);
-        assert_eq!(balances(&engine, 1), (dec!(1.5), dec!(0), dec!(1.5), false));
-        assert_eq!(balances(&engine, 2), (dec!(2), dec!(0), dec!(2), false));
+        assert_eq!(balances(&engine, 1), (dec!(3.5), dec!(0), dec!(3.5), false));
+        assert_eq!(balances(&engine, 2), (dec!(4), dec!(0), dec!(4), false));
     }
 
     #[test]
     fn withdrawal_with_insufficient_funds_is_rejected() {
-        let mut engine = engine_with([deposit(2, 2, dec!(2.0))]);
+        let mut engine = engine_with([deposit(2, 2, dec!(4.0))]);
         assert_eq!(
-            engine.apply(withdrawal(2, 5, dec!(3.0))),
+            engine.apply(withdrawal(2, 5, dec!(6.0))),
             Err(EngineError::Account(AccountError::InsufficientFunds))
         );
-        assert_eq!(balances(&engine, 2), (dec!(2), dec!(0), dec!(2), false));
+        assert_eq!(balances(&engine, 2), (dec!(4), dec!(0), dec!(4), false));
     }
 
     // 1.7: any row creates the account

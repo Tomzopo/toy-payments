@@ -37,10 +37,10 @@ fn clean_input_writes_accounts_and_nothing_to_stderr() {
 
 #[test]
 fn skipped_rows_are_summarised_on_stderr_without_verbose() {
-    // The spec example's second withdrawal is rejected for insufficient funds.
-    let out = toy_payments(&["tests/data/spec_example/input.csv"]);
+    // Client 2's withdrawal is rejected for insufficient funds.
+    let out = toy_payments(&["tests/data/deposits_and_withdrawals/input.csv"]);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
-    assert_eq!(stdout(&out), expected("spec_example"));
+    assert_eq!(stdout(&out), expected("deposits_and_withdrawals"));
     assert_eq!(
         stderr(&out),
         "toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build with \
