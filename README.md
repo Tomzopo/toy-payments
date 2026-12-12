@@ -96,8 +96,9 @@ wraps it with a file and stdout.
   `input.csv` and the exact `expected.csv`, run through the whole pipeline:
   the spec example, dispute then resolve, a chargeback locking an account,
   the withdraw-then-chargeback fraud case, every kind of partner error,
-  invalid rows, rejected rows still creating accounts, precision, and an empty
-  input.
+  invalid rows, a stray quote, rejected rows still creating accounts,
+  precision, and an empty input. A further test feeds a reader that fails
+  partway and checks the run fails without writing anything.
 
 ## Safety and error handling
 
@@ -115,8 +116,10 @@ wraps it with a file and stdout.
 - **Bad rows don't stop the run.** Errors are split by scope:
   - a malformed row or rule-breaking transaction is a per-row error: logged,
     skipped, and processing continues;
-  - only failing to open the input or write the output ends the run with a
-    non-zero exit code.
+  - only failing to open or read the input, or to write the output, ends the
+    run with a non-zero exit code. A read failure partway through (e.g. a disk
+    or network error) writes nothing, since partial balances would look valid
+    but be wrong.
 
   Public functions that return `Result` document when they fail under
   `# Errors`, enforced by Clippy.
@@ -164,8 +167,15 @@ Where the spec leaves a choice, these follow what a bank would do.
 
 ### Input
 
+- The first line is always the header (`type, client, tx, amount`). A file
+  without one has its first transaction read as the header, so it's lost and
+  the rest fail as invalid rows.
 - Columns are matched by header name, and leading and trailing whitespace is
   trimmed from every field.
+- Fields are never quoted, so quote characters aren't special. A stray `"`
+  makes only its own row invalid. With standard CSV quoting it would open a
+  field that swallowed every following row, silently dropping valid
+  transactions.
 - The amount column may be left off entirely for disputes, resolves and
   chargebacks. Extra trailing columns are ignored.
 - Transaction types are case-insensitive (`deposit`, `Deposit`, `DEPOSIT`).

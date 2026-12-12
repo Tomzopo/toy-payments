@@ -22,8 +22,8 @@ use crate::engine::Engine;
 ///
 /// # Errors
 ///
-/// Returns an error if the file at `path` can't be opened, or if writing to
-/// stdout fails.
+/// Returns an error if the file at `path` can't be opened or read, or if
+/// writing to stdout fails.
 ///
 /// Invalid rows and rejected transactions are not errors: they're logged and
 /// skipped, and processing continues with the next row.
@@ -40,14 +40,19 @@ pub fn run(path: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if writing to `output` fails. Invalid rows and rejected
-/// transactions are logged and skipped, as in [`run`].
+/// Returns an error if reading `input` fails partway (nothing is written, as
+/// partial balances would look valid but be wrong) or if writing to `output`
+/// fails. Invalid rows and rejected transactions are logged and skipped, as in
+/// [`run`].
 pub fn process(input: impl Read, output: impl Write) -> Result<()> {
     let mut engine = Engine::default();
 
     for row in input_parser::read_transactions(input) {
         let tx = match row {
             Ok(tx) => tx,
+            Err(err) if err.is_read_failure() => {
+                return Err(err).context("couldn't read input");
+            }
             Err(err) => {
                 warn!(%err, "skipping invalid row");
                 continue;

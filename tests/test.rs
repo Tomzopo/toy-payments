@@ -16,6 +16,7 @@ use rstest::rstest;
 #[case::rejected_rows_create_accounts("rejected_rows_create_accounts")]
 #[case::four_decimal_places("four_decimal_places")]
 #[case::header_only("header_only")]
+#[case::stray_quote("stray_quote")]
 fn golden(#[case] case: &str) {
     let dir = Path::new("tests/data").join(case);
     let input = File::open(dir.join("input.csv")).expect("open input");
@@ -30,4 +31,40 @@ fn golden(#[case] case: &str) {
 #[test]
 fn run_errors_on_missing_file() {
     toy_payments::run(Path::new("tests/data/does-not-exist.csv")).expect_err("missing file");
+}
+
+/// Yields `data`, then fails, like a dropped connection or disk error partway
+/// through the file.
+struct FailsAfter<'a> {
+    data: &'a [u8],
+}
+
+impl std::io::Read for FailsAfter<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.data.is_empty() {
+            return Err(std::io::Error::other("connection reset"));
+        }
+        let n = self.data.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn read_failure_mid_file_fails_the_run_and_writes_nothing() {
+    let input = FailsAfter {
+        data: b"type, client, tx, amount\ndeposit, 1, 1, 1.0\ndeposit, 1, 2, 2.0\n",
+    };
+    let mut output = Vec::new();
+
+    let err = toy_payments::process(input, &mut output).expect_err("read failure");
+
+    assert!(format!("{err:#}").contains("connection reset"), "{err:#}");
+    // Partial balances would look valid but be wrong, so nothing is written.
+    assert!(
+        output.is_empty(),
+        "wrote: {}",
+        String::from_utf8_lossy(&output)
+    );
 }
