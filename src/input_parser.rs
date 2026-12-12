@@ -61,13 +61,15 @@ fn parse_record(
     headers: Option<&StringRecord>,
 ) -> Result<Transaction, ParseError> {
     let parsed: TransactionRecord = record.deserialize(headers)?;
-    Transaction::try_from(parsed).map_err(|err| ParseError::Invalid {
-        line: record
-            .position()
-            .expect("records read by a Reader have a position")
-            .line(),
-        err,
-    })
+    #[expect(
+        clippy::expect_used,
+        reason = "csv::Reader sets a position on every record it reads"
+    )]
+    let line = record
+        .position()
+        .expect("records read by a Reader have a position")
+        .line();
+    Transaction::try_from(parsed).map_err(|err| ParseError::Invalid { line, err })
 }
 
 /// Lowercases ASCII as it's read, so `Deposit` and `DEPOSIT` match `deposit`.
