@@ -1,0 +1,178 @@
+use std::io;
+
+use csv::{ReaderBuilder, Trim};
+
+use crate::transaction::Transaction;
+
+/// Reads transactions from CSV, skipping the header row.
+///
+/// Yields one result per row, so a bad row can be reported and skipped
+/// without losing the rest.
+pub fn read_transactions<R: io::Read>(input: R) -> impl Iterator<Item = csv::Result<Transaction>> {
+    ReaderBuilder::new()
+        .trim(Trim::All)
+        // Dispute, resolve and chargeback rows may leave off the amount.
+        .flexible(true)
+        .from_reader(Lowercase(input))
+        .into_deserialize()
+}
+
+/// Lowercases ASCII as it's read, so `Deposit` and `DEPOSIT` match `deposit`.
+///
+/// Applies to the whole input, not just the type column. Fine while every
+/// other field is numeric, but a free-text column would be lowercased too.
+struct Lowercase<R>(R);
+
+impl<R: io::Read> io::Read for Lowercase<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        buf[..n].make_ascii_lowercase();
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::transaction::TransactionKind::{self, *};
+
+    /// The header exactly as written in the spec.
+    const HEADER_ROW: &str = "type, client, tx, amount";
+
+    fn parse(input: &str) -> csv::Result<Vec<Transaction>> {
+        read_transactions(input.as_bytes()).collect()
+    }
+
+    /// Parses `rows` underneath the standard header.
+    fn parse_rows(rows: &[&str]) -> csv::Result<Vec<Transaction>> {
+        parse(&format!("{HEADER_ROW}\n{}\n", rows.join("\n")))
+    }
+
+    fn transaction(client: u16, tx: u32, kind: TransactionKind) -> Transaction {
+        Transaction { client, tx, kind }
+    }
+
+    fn dec(a: &str) -> rust_decimal::Decimal {
+        a.parse().expect("valid decimal")
+    }
+
+    fn deposit(client: u16, tx: u32, amount: &str) -> Transaction {
+        transaction(
+            client,
+            tx,
+            Deposit {
+                amount: dec(amount),
+            },
+        )
+    }
+
+    fn withdrawal(client: u16, tx: u32, amount: &str) -> Transaction {
+        transaction(
+            client,
+            tx,
+            Withdrawal {
+                amount: dec(amount),
+            },
+        )
+    }
+
+    fn dispute(client: u16, tx: u32) -> Transaction {
+        transaction(client, tx, Dispute)
+    }
+
+    fn resolve(client: u16, tx: u32) -> Transaction {
+        transaction(client, tx, Resolve)
+    }
+
+    fn chargeback(client: u16, tx: u32) -> Transaction {
+        transaction(client, tx, Chargeback)
+    }
+
+    #[rstest]
+    #[case::example_from_spec(
+        &[
+            "deposit, 1, 1, 1.0",
+            "deposit, 2, 2, 2.0",
+            "deposit, 1, 3, 2.0",
+            "withdrawal, 1, 4, 1.5",
+            "withdrawal, 2, 5, 3.0",
+        ],
+        vec![
+            deposit(1, 1, "1.0"),
+            deposit(2, 2, "2.0"),
+            deposit(1, 3, "2.0"),
+            withdrawal(1, 4, "1.5"),
+            withdrawal(2, 5, "3.0"),
+        ],
+    )]
+    #[case::amount_empty_or_missing(
+        &["dispute, 1, 1,", "resolve, 1, 1", "chargeback, 1, 1,"],
+        vec![dispute(1, 1), resolve(1, 1), chargeback(1, 1)],
+    )]
+    #[case::no_whitespace(&["deposit,1,1,1.0"], vec![deposit(1, 1, "1.0")])]
+    #[case::extra_whitespace(&["  deposit ,\t1, 1 ,  1.0  "], vec![deposit(1, 1, "1.0")])]
+    #[case::capitalised_type(&["Deposit, 1, 1, 1.0"], vec![deposit(1, 1, "1.0")])]
+    #[case::uppercase_type(&["WITHDRAWAL, 1, 1, 1.0"], vec![withdrawal(1, 1, "1.0")])]
+    #[case::mixed_case_type(&["ChargeBack, 1, 1"], vec![chargeback(1, 1)])]
+    #[case::whole_number_amount(&["deposit, 1, 1, 5"], vec![deposit(1, 1, "5")])]
+    #[case::leading_and_trailing_zeros(&["deposit, 1, 1, 0001.2300"], vec![deposit(1, 1, "1.23")])]
+    #[case::whitespace_only_amount(&["dispute, 1, 1,    "], vec![dispute(1, 1)])]
+    #[case::four_decimal_places(&["deposit, 1, 1, 1.2345"], vec![deposit(1, 1, "1.2345")])]
+    #[case::max_client_and_tx_ids(
+        &["deposit, 65535, 4294967295, 1.0"],
+        vec![deposit(u16::MAX, u32::MAX, "1.0")],
+    )]
+    #[case::scientific_notation(&["deposit, 1, 1, 1e3"], vec![deposit(1, 1, "1000")])]
+    #[case::blank_lines_are_skipped(
+        &["deposit, 1, 1, 1.0", "", "deposit, 1, 2, 2.0"],
+        vec![deposit(1, 1, "1.0"), deposit(1, 2, "2.0")],
+    )]
+    #[case::no_rows(&[], vec![])]
+    fn parses_valid_rows(#[case] rows: &[&str], #[case] expected: Vec<Transaction>) {
+        assert_eq!(parse_rows(rows).expect("rows should parse"), expected);
+    }
+
+    #[rstest]
+    #[case::windows_line_endings("type,client,tx,amount\r\ndeposit, 1, 1, 1.0\r\n")]
+    #[case::no_trailing_newline("type,client,tx,amount\ndeposit, 1, 1, 1.0")]
+    #[case::header_with_spaces("type, client, tx, amount\ndeposit, 1, 1, 1.0\n")]
+    #[case::header_with_extra_whitespace("  type ,\tclient, tx ,  amount  \ndeposit, 1, 1, 1.0\n")]
+    fn accepts_layout_variations(#[case] input: &str) {
+        assert_eq!(
+            parse(input).expect("input should parse"),
+            vec![deposit(1, 1, "1.0")]
+        );
+    }
+
+    #[rstest]
+    #[case::unknown_type("transfer, 1, 1, 1.0")]
+    #[case::negative_client("deposit, -1, 1, 1.0")]
+    #[case::client_overflows_u16("deposit, 65536, 1, 1.0")]
+    #[case::tx_overflows_u32("deposit, 1, 4294967296, 1.0")]
+    #[case::non_numeric_amount("deposit, 1, 1, abc")]
+    #[case::missing_tx("deposit, 1")]
+    #[case::quoted_thousands_separator("deposit,1,1,\"1,000.0\"")]
+    #[case::deposit_without_an_amount("deposit, 1, 1,")]
+    #[case::withdrawal_without_an_amount("withdrawal, 1, 1")]
+    #[case::dispute_with_an_amount("dispute, 1, 1, 5.0")]
+    #[case::resolve_with_an_amount("resolve, 1, 1, 5.0")]
+    #[case::chargeback_with_an_amount("chargeback, 1, 1, 5.0")]
+    #[case::negative_amount("deposit, 1, 1, -5.0")]
+    #[case::zero_amount("withdrawal, 1, 1, 0")]
+    fn rejects_invalid_rows(#[case] row: &str) {
+        let result = parse_rows(&[row]);
+        assert!(result.is_err(), "expected error, got {result:?}");
+    }
+
+    #[test]
+    fn keeps_reading_after_a_bad_row() {
+        let input = format!("{HEADER_ROW}\ndeposit, x, 1, 1.0\ndeposit, 1, 2, 1.0\n");
+        let rows: Vec<_> = read_transactions(input.as_bytes()).collect();
+
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_err(), "bad row should be an error");
+        assert_eq!(rows[1].as_ref().ok(), Some(&deposit(1, 2, "1.0")));
+    }
+}

@@ -106,6 +106,8 @@ fn deserialize_amount<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>
     Ok(amount.map(|a| a.round_dp_with_strategy(AMOUNT_PRECISION, AMOUNT_ROUNDING)))
 }
 
+/// Matched in lowercase only; the input parser lowercases rows before they
+/// get here.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum TransactionType {
@@ -156,11 +158,7 @@ mod tests {
     /// Parses a single CSV row under a `type, client, tx, amount` header.
     fn parse(row: &str) -> csv::Result<Transaction> {
         let data = format!("type, client, tx, amount\n{row}\n");
-        csv::ReaderBuilder::new()
-            .trim(csv::Trim::All)
-            .flexible(true)
-            .from_reader(data.as_bytes())
-            .deserialize()
+        crate::input_parser::read_transactions(data.as_bytes())
             .next()
             .expect("one row")
     }
