@@ -319,10 +319,13 @@ impl Model {
 
 /// The spec's row rules: a known type (any letter case), a `u16` client, a
 /// `u32` tx, a positive amount for deposits and withdrawals, and an empty or
-/// missing amount for the rest. Fields are trimmed and extra columns ignored.
+/// missing amount for the rest. Fields are trimmed, and more than 4 is invalid.
 /// Returns `None` for an invalid row. Dispute-type rows get amount 0.
 fn parse_row(line: &str) -> Option<(Kind, u16, u32, Amount)> {
     let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+    if fields.len() > 4 {
+        return None;
+    }
     let (kind, client, tx) = (fields.first()?, fields.get(1)?, fields.get(2)?);
     let amount = fields.get(3).copied().unwrap_or("");
 

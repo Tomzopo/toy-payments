@@ -12,6 +12,10 @@ pub enum ParseError {
     Csv(csv::Error),
     /// A well-formed row that breaks a transaction rule.
     Invalid { line: u64, err: TransactionError },
+    /// More fields than the input has columns. Usually a stray delimiter, as
+    /// in a thousands separator (`1,000.00`), which would otherwise read as a
+    /// smaller amount plus an ignored extra column.
+    TooManyFields { line: u64, found: usize },
 }
 
 impl ParseError {
@@ -28,6 +32,9 @@ impl fmt::Display for ParseError {
         match self {
             Self::Csv(err) => err.fmt(f),
             Self::Invalid { line, err } => write!(f, "line {line}: {err}"),
+            Self::TooManyFields { line, found } => {
+                write!(f, "line {line}: {found} fields, expected at most {COLUMNS}")
+            }
         }
     }
 }
@@ -40,6 +47,9 @@ impl From<csv::Error> for ParseError {
     }
 }
 
+/// The input columns: type, client, tx and amount.
+const COLUMNS: usize = 4;
+
 /// Reads transactions from CSV, skipping the header row.
 ///
 /// Yields one result per row, so a bad row can be reported and skipped
@@ -49,7 +59,8 @@ pub fn read_transactions<R: io::Read>(
 ) -> impl Iterator<Item = Result<Transaction, ParseError>> {
     let mut reader = ReaderBuilder::new()
         .trim(Trim::All)
-        // Dispute, resolve and chargeback rows may leave off the amount.
+        // Dispute, resolve and chargeback rows may leave off the amount. Rows
+        // with too many fields are rejected in `parse_record`.
         .flexible(true)
         // Every field is a word or a number, so quoting is never needed. With
         // quoting on, one stray `"` opens a field that swallows every
@@ -74,7 +85,6 @@ fn parse_record(
     record: &StringRecord,
     headers: Option<&StringRecord>,
 ) -> Result<Transaction, ParseError> {
-    let parsed: TransactionRecord = record.deserialize(headers)?;
     #[expect(
         clippy::expect_used,
         reason = "csv::Reader sets a position on every record it reads"
@@ -83,6 +93,13 @@ fn parse_record(
         .position()
         .expect("records read by a Reader have a position")
         .line();
+    if record.len() > COLUMNS {
+        return Err(ParseError::TooManyFields {
+            line,
+            found: record.len(),
+        });
+    }
+    let parsed: TransactionRecord = record.deserialize(headers)?;
     Transaction::try_from(parsed).map_err(|err| ParseError::Invalid { line, err })
 }
 
@@ -224,9 +241,34 @@ mod tests {
     #[case::chargeback_with_an_amount("chargeback, 1, 1, 5.0")]
     #[case::negative_amount("deposit, 1, 1, -5.0")]
     #[case::zero_amount("withdrawal, 1, 1, 0")]
+    #[case::unquoted_thousands_separator("deposit, 1, 1, 1,000.00")]
+    #[case::trailing_comma_after_amount("deposit, 1, 1, 1.0,")]
+    #[case::extra_column("deposit, 1, 1, 1.0, note")]
+    #[case::dispute_with_two_trailing_commas("dispute, 1, 1,,")]
     fn rejects_invalid_rows(#[case] row: &str) {
         let result = parse_rows(&[row]);
         assert!(result.is_err(), "expected error, got {result:?}");
+    }
+
+    /// Without this check `1,000.00` would read as an amount of 1 plus an
+    /// ignored column: a valid-looking but wrong deposit.
+    #[test]
+    fn extra_fields_are_rejected_not_ignored() {
+        let rows: Vec<_> = read_transactions(
+            format!("{HEADER_ROW}\ndeposit, 1, 1, 1,000.00\ndispute, 1, 1,\n").as_bytes(),
+        )
+        .collect();
+
+        assert!(
+            matches!(
+                rows[0],
+                Err(ParseError::TooManyFields { line: 2, found: 5 })
+            ),
+            "got {:?}",
+            rows[0]
+        );
+        // One trailing comma on a dispute is just its empty amount column.
+        assert_eq!(rows[1].as_ref().ok(), Some(&dispute(1, 1)));
     }
 
     #[test]

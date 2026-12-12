@@ -45,20 +45,23 @@ toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build w
 
 ```sh
 cargo test
-cargo test --release --test large_data -- --ignored   # 5M-row checks, ~10 s
+cargo test --release --test large_data -- --ignored   # 5M-row checks, ~10 s once built
 ```
+
+CI runs the tests on Linux and macOS, plus the 5M-row checks in release mode,
+Clippy with warnings as errors, and a rustfmt check.
 
 ### Performance
 
 Speed and peak memory on large files (stable Rust):
 
 ```sh
-cargo run --release --example large_file                # 1M and 10M rows
-cargo run --release --example large_file -- 50000000    # any row counts
-cargo run --release --example large_file -- input.csv   # an existing file
-cargo run --release --example large_file -- all 10000000 # every scenario
-cargo run --release --example large_file -- deposits 50000000
-cargo run --release --example large_file -- scrambled all 10000000
+cargo run --release --example large_file                    # 1M and 10M rows
+cargo run --release --example large_file -- 50000000        # any row counts
+cargo run --release --example large_file -- input.csv       # an existing file
+cargo run --release --example large_file -- all 10000000    # every scenario
+cargo run --release --example large_file -- deposits 50000000         # one scenario
+cargo run --release --example large_file -- scrambled all 10000000    # random tx IDs
 ```
 
 Row counts generate a seeded CSV in the temp directory (deleted afterwards).
@@ -138,23 +141,25 @@ wraps it with a file and stdout.
   - one or more engine tests per business rule in [Assumptions](#assumptions).
 - **Golden-file tests** in [`tests/data/`](tests/data). Each case is an
   `input.csv` and the exact `expected.csv`, run through the whole pipeline:
-  deposits and withdrawals, dispute then resolve, a chargeback locking an account,
-  the withdraw-then-chargeback fraud case, every kind of partner error,
-  invalid rows, a stray quote, rejected rows still creating accounts,
+  deposits and withdrawals, dispute then resolve, a chargeback locking an
+  account, the withdraw-then-chargeback fraud case, every kind of partner
+  error, invalid rows, a stray quote, rejected rows still creating accounts,
   precision, and an empty input. A further test feeds a reader that fails
   partway and checks the run fails without writing anything.
+- **Command-line tests** in [`tests/cli.rs`](tests/cli.rs) run the built
+  binary: stdout, the stderr summary, `--verbose`, and exit codes.
 - **Large-data tests** in [`tests/large_data.rs`](tests/large_data.rs).
   Seeded 100k-row files of every scenario above, realistic and hostile also
   over just 50 clients (thousands of interleaved transactions each) and with
   random transaction IDs, are checked against an independent reference
-  model. The model shares no code with the crate: it
-  splits rows by hand, keeps amounts as integer ten-thousandths, and applies
-  the rules as plainly as possible. Every account's final balances, the
-  numbers of invalid and rejected rows, and output invariants (sorted clients, 4 decimal
-  places, `total = available + held`) must match. The test also fails if the
-  data stops exercising chargebacks, locked accounts, insufficient funds or
-  negative balances. 5M-row versions are `#[ignore]`d locally and run in CI
-  in release mode.
+  model. The model shares no code with the crate: it splits rows by hand,
+  keeps amounts as integer ten-thousandths in a `HashMap` rather than
+  `Decimal`s in a `BTreeMap`, and applies the rules as plainly as possible.
+  Every account's final balances, the numbers of invalid and rejected rows,
+  and output invariants (sorted clients, 4 decimal places, `total = available
+  + held`) must match. The test also fails if the data stops exercising
+  chargebacks, locked accounts, insufficient funds or negative balances.
+  5M-row versions are `#[ignore]`d locally and run in CI in release mode.
 
 ## Safety and error handling
 
@@ -216,10 +221,10 @@ wraps it with a file and stdout.
     | disputes | ascending | **5.6 s** | 6.7 s | 319 MB | **249 MB** |
 
     With IDs in random order, which the spec allows, the `BTreeMap` uses
-    26–40% less memory and is 0–34% slower. The rest of the difference is in
-    how they grow: a `HashMap` doubles its table and briefly holds both,
-    so its cost per deposit jumps between ~30 and ~75 bytes depending on
-    where the count falls. A `BTreeMap` adds a node at a time, at a steady
+    26–40% less memory and is 0–34% slower. The memory gap comes from how
+    each grows: a `HashMap` doubles its table and briefly holds both, so its
+    cost per deposit swings between ~30 and ~75 bytes depending on where the
+    count falls. A `BTreeMap` adds a node at a time, at a steady
     ~38 bytes per deposit with random IDs and ~49 with ascending ones (nodes
     fill about two-thirds and half respectively). That steadiness can lose:
     at 50M ascending rows the `HashMap` had just avoided a resize and peaked
@@ -305,17 +310,22 @@ Where the spec leaves a choice, these follow what a bank would do.
   field that swallowed every following row, silently dropping valid
   transactions.
 - The amount column may be left off entirely for disputes, resolves and
-  chargebacks. Extra trailing columns are ignored.
+  chargebacks, or left empty (`dispute, 1, 1,`).
+- A row with more than the 4 columns is invalid, including a trailing comma
+  after an amount (`deposit, 1, 1, 1.0,`). Ignoring extra fields would turn
+  a thousands separator into a silently wrong amount: `deposit, 1, 1,
+  1,000.00` would read as a deposit of 1.
 - Transaction types are case-insensitive (`deposit`, `Deposit`, `DEPOSIT`).
 - Amounts don't contain thousands separators or other grouping characters.
+  A comma one splits the row and makes it invalid (above).
 - Amounts with more than 4 decimal places are rounded to 4 using half-to-even
   (banker's) rounding, which avoids the upward bias of half-up rounding across
   many transactions. Output always has 4 decimal places.
 - Deposits and withdrawals must have a positive amount. Zero or negative
   amounts are invalid rows.
 - Invalid rows (unknown type, bad or missing amount, missing client or tx
-  column, IDs out of range) are skipped and logged, and the rest of the file
-  is still processed.
+  column, too many columns, IDs out of range) are skipped and logged, and the
+  rest of the file is still processed.
 - An invalid row doesn't lock, or otherwise affect, the client it seems to
   name. If a row fails to parse, none of its fields can be trusted, including
   the client ID, so locking could freeze the wrong account. Locking can't be
