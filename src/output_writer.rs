@@ -113,9 +113,8 @@ mod tests {
         ]);
         assert_eq!(
             write(&accounts),
-            "client,available,held,total,locked\n\
-             1,1.5000,0.0000,1.5000,false\n\
-             2,2.0000,0.0000,2.0000,false\n"
+            "client,available,held,total,locked\n1,1.5000,0.0000,1.5000,false\n2,2.0000,0.0000,2.\
+             0000,false\n"
         );
     }
 
@@ -133,9 +132,8 @@ mod tests {
         ]);
         assert_eq!(
             write(&accounts),
-            "client,available,held,total,locked\n\
-             1,-10.0000,10.0000,0.0000,false\n\
-             2,-3.5000,0.0000,-3.5000,true\n"
+            "client,available,held,total,locked\n1,-10.0000,10.0000,0.0000,false\n2,-3.5000,0.\
+             0000,-3.5000,true\n"
         );
     }
 
