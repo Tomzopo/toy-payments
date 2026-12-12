@@ -34,6 +34,13 @@ Every skipped row and rejected transaction is logged at `WARN` with the reason,
 e.g. `ignoring transaction client=2 tx=1 err=tx 1 belongs to client 1, not
 client 2`. Logs go to stderr, so stdout only ever carries the accounts CSV.
 
+Without `--verbose`, and in release builds, a run that skipped anything still
+prints one summary line to stderr, so problems are never silent:
+
+```text
+toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build with --verbose for details)
+```
+
 ### Tests
 
 ```sh
@@ -158,8 +165,9 @@ wraps it with a file and stdout.
   each client's transactions arrive on a single stream. If they don't,
   accounts need shared ownership. Sharding clients across worker tasks, each
   owning its accounts, would avoid lock contention.
-- **Visibility.** Rejected transactions are only logged, and only in debug
-  builds. In production they'd go to metrics and an alerting or review queue.
+- **Visibility.** Rejected transactions are counted in a one-line summary,
+  and only logged individually in debug builds. In production they'd go to
+  metrics and an alerting or review queue.
 
 ## Assumptions
 

@@ -23,5 +23,12 @@ fn main() -> Result<()> {
             .init();
     }
 
-    toy_payments::run(&args.input)
+    let summary = toy_payments::run(&args.input)?;
+    // Always reported (not just with -v), since logging is compiled out of
+    // release builds and skipped rows would otherwise go unnoticed. One line,
+    // so a bad file can't flood stderr.
+    if !summary.is_clean() {
+        eprintln!("toy-payments: {summary} (run a debug build with --verbose for details)");
+    }
+    Ok(())
 }

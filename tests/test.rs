@@ -28,6 +28,28 @@ fn golden(#[case] case: &str) {
     assert_eq!(String::from_utf8(output).expect("utf8"), expected);
 }
 
+/// Rows that didn't change an account are counted for the stderr summary.
+#[rstest]
+#[case::clean("dispute_resolve", 0, 0)]
+#[case::partner_errors("partner_errors_ignored", 0, 7)]
+#[case::invalid_rows("invalid_rows_skipped", 4, 0)]
+#[case::stray_quote("stray_quote", 1, 0)]
+fn summary_counts_skipped_and_ignored_rows(
+    #[case] case: &str,
+    #[case] invalid_rows: u64,
+    #[case] ignored_transactions: u64,
+) {
+    let input = File::open(Path::new("tests/data").join(case).join("input.csv")).expect("open");
+    let summary = toy_payments::process(input, std::io::sink()).expect("process");
+    assert_eq!(
+        summary,
+        toy_payments::Summary {
+            invalid_rows,
+            ignored_transactions,
+        }
+    );
+}
+
 #[test]
 fn run_errors_on_missing_file() {
     toy_payments::run(Path::new("tests/data/does-not-exist.csv")).expect_err("missing file");
