@@ -29,3 +29,5 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+# Public fns returning Result must say when they fail, under `# Errors`.
+missing_errors_doc = "warn"
