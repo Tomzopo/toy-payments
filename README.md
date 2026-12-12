@@ -45,6 +45,7 @@ toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build w
 
 ```sh
 cargo test
+cargo test --release --test large_data -- --ignored   # 5M-row checks, ~5 s
 ```
 
 ### Performance
@@ -129,6 +130,17 @@ wraps it with a file and stdout.
   invalid rows, a stray quote, rejected rows still creating accounts,
   precision, and an empty input. A further test feeds a reader that fails
   partway and checks the run fails without writing anything.
+- **Large-data tests** in [`tests/large_data.rs`](tests/large_data.rs).
+  Seeded 100k-row files, over every client ID and over just 50 clients
+  (thousands of interleaved transactions each), are checked against an
+  independent reference model. The model shares no code with the crate: it
+  splits rows by hand, keeps amounts as integer ten-thousandths, and applies
+  the rules as plainly as possible. Every account's final balances, the
+  number of rejected rows, and output invariants (sorted clients, 4 decimal
+  places, `total = available + held`) must match. The test also fails if the
+  data stops exercising chargebacks, locked accounts, insufficient funds or
+  negative balances. 5M-row versions are `#[ignore]`d locally and run in CI
+  in release mode.
 
 ## Safety and error handling
 
