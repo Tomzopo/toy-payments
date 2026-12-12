@@ -1,20 +1,73 @@
-use std::io;
+use std::{error, fmt, io, iter};
 
-use csv::{ReaderBuilder, Trim};
+use csv::{ReaderBuilder, StringRecord, Trim};
 
-use crate::transaction::Transaction;
+use crate::transaction::{Transaction, TransactionError, TransactionRecord};
+
+/// Why a row couldn't be read as a [`Transaction`].
+#[derive(Debug)]
+pub enum ParseError {
+    /// Malformed CSV, or a field that didn't parse (unknown type, bad
+    /// number). The error carries the row's position.
+    Csv(csv::Error),
+    /// A well-formed row that breaks a transaction rule.
+    Invalid { line: u64, err: TransactionError },
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Csv(err) => err.fmt(f),
+            Self::Invalid { line, err } => write!(f, "line {line}: {err}"),
+        }
+    }
+}
+
+impl error::Error for ParseError {}
+
+impl From<csv::Error> for ParseError {
+    fn from(err: csv::Error) -> Self {
+        Self::Csv(err)
+    }
+}
 
 /// Reads transactions from CSV, skipping the header row.
 ///
 /// Yields one result per row, so a bad row can be reported and skipped
 /// without losing the rest.
-pub fn read_transactions<R: io::Read>(input: R) -> impl Iterator<Item = csv::Result<Transaction>> {
-    ReaderBuilder::new()
+pub fn read_transactions<R: io::Read>(
+    input: R,
+) -> impl Iterator<Item = Result<Transaction, ParseError>> {
+    let mut reader = ReaderBuilder::new()
         .trim(Trim::All)
         // Dispute, resolve and chargeback rows may leave off the amount.
         .flexible(true)
-        .from_reader(Lowercase(input))
-        .into_deserialize()
+        .from_reader(Lowercase(input));
+    // A header that fails to read fails again on the first row, so it's
+    // reported there.
+    let headers = reader.headers().ok().cloned();
+    // Reused for every row, so reading doesn't allocate per row.
+    let mut record = StringRecord::new();
+
+    iter::from_fn(move || match reader.read_record(&mut record) {
+        Ok(true) => Some(parse_record(&record, headers.as_ref())),
+        Ok(false) => None,
+        Err(err) => Some(Err(err.into())),
+    })
+}
+
+fn parse_record(
+    record: &StringRecord,
+    headers: Option<&StringRecord>,
+) -> Result<Transaction, ParseError> {
+    let parsed: TransactionRecord = record.deserialize(headers)?;
+    Transaction::try_from(parsed).map_err(|err| ParseError::Invalid {
+        line: record
+            .position()
+            .expect("records read by a Reader have a position")
+            .line(),
+        err,
+    })
 }
 
 /// Lowercases ASCII as it's read, so `Deposit` and `DEPOSIT` match `deposit`.
@@ -41,12 +94,12 @@ mod tests {
     /// The header exactly as written in the spec.
     const HEADER_ROW: &str = "type, client, tx, amount";
 
-    fn parse(input: &str) -> csv::Result<Vec<Transaction>> {
+    fn parse(input: &str) -> Result<Vec<Transaction>, ParseError> {
         read_transactions(input.as_bytes()).collect()
     }
 
     /// Parses `rows` underneath the standard header.
-    fn parse_rows(rows: &[&str]) -> csv::Result<Vec<Transaction>> {
+    fn parse_rows(rows: &[&str]) -> Result<Vec<Transaction>, ParseError> {
         parse(&format!("{HEADER_ROW}\n{}\n", rows.join("\n")))
     }
 
@@ -174,5 +227,27 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].is_err(), "bad row should be an error");
         assert_eq!(rows[1].as_ref().ok(), Some(&deposit(1, 2, "1.0")));
+    }
+
+    #[test]
+    fn malformed_field_is_a_csv_error() {
+        let result = parse_rows(&["deposit, x, 1, 1.0"]);
+        assert!(matches!(result, Err(ParseError::Csv(_))), "{result:?}");
+    }
+
+    #[test]
+    fn rule_violation_reports_its_line() {
+        // Header is line 1, so the bad row is line 3.
+        let result = parse_rows(&["deposit, 1, 1, 1.0", "deposit, 1, 2,"]);
+        assert!(
+            matches!(
+                result,
+                Err(ParseError::Invalid {
+                    line: 3,
+                    err: TransactionError::MissingAmount
+                })
+            ),
+            "{result:?}"
+        );
     }
 }

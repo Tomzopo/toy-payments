@@ -12,8 +12,7 @@ pub const AMOUNT_PRECISION: u32 = 4;
 const AMOUNT_ROUNDING: RoundingStrategy = RoundingStrategy::MidpointNearestEven;
 
 /// A single transaction, read from a `type, client, tx, amount` row.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "TransactionRecord")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
     pub client: u16,
     pub tx: u32,
@@ -87,8 +86,9 @@ impl fmt::Display for TransactionError {
 impl error::Error for TransactionError {}
 
 /// A CSV row as written, before checking which types carry an amount.
+/// Converted to a [`Transaction`] with `TryFrom`.
 #[derive(Deserialize)]
-struct TransactionRecord {
+pub(crate) struct TransactionRecord {
     #[serde(rename = "type")]
     kind: TransactionType,
     client: u16,
@@ -154,9 +154,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::input_parser::ParseError;
 
     /// Parses a single CSV row under a `type, client, tx, amount` header.
-    fn parse(row: &str) -> csv::Result<Transaction> {
+    fn parse(row: &str) -> Result<Transaction, ParseError> {
         let data = format!("type, client, tx, amount\n{row}\n");
         crate::input_parser::read_transactions(data.as_bytes())
             .next()
@@ -212,8 +213,9 @@ mod tests {
     #[case::negative("deposit, 1, 2, -1.5", NonPositiveAmount)]
     #[case::smallest_negative("withdrawal, 1, 2, -0.0001", NonPositiveAmount)]
     fn rejects_invalid_rows(#[case] row: &str, #[case] expected: TransactionError) {
-        // csv only keeps the error's message, so match on that.
-        let err = parse(row).expect_err("invalid row");
-        assert!(err.to_string().contains(&expected.to_string()), "{err}");
+        match parse(row) {
+            Err(ParseError::Invalid { err, .. }) => assert_eq!(err, expected),
+            other => panic!("expected {expected:?}, got {other:?}"),
+        }
     }
 }
