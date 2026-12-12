@@ -203,5 +203,8 @@ my direction:
   and large-data tests. Mutation checks (deliberately breaking the engine)
   confirmed the tests catch real bugs, and performance figures come from
   runs you can reproduce.
-- **An outside AI review** raised Decimal rounding near its limit, which led
-  to the balance cap.
+- **I also ran a separate review** in Claude on the web, with access to the
+  repo, and brought its findings back here. It caught a stray quote
+  swallowing later rows, a mid-file read failure being treated as a bad row,
+  and Decimal rounding near its limit, which led to `quoting(false)`, the
+  fatal read error and the balance cap.
