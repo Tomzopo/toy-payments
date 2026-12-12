@@ -6,6 +6,8 @@ writes the final state of every account as CSV.
 
 ## Running
 
+Requires Rust 1.85 or newer (edition 2024).
+
 ```sh
 cargo run -- transactions.csv > accounts.csv
 ```
