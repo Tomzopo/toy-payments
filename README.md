@@ -45,7 +45,7 @@ toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build w
 
 ```sh
 cargo test
-cargo test --release --test large_data -- --ignored   # 5M-row checks, ~5 s
+cargo test --release --test large_data -- --ignored   # 5M-row checks, ~10 s
 ```
 
 ### Performance
@@ -56,12 +56,20 @@ Speed and peak memory on large files (stable Rust):
 cargo run --release --example large_file                # 1M and 10M rows
 cargo run --release --example large_file -- 50000000    # any row counts
 cargo run --release --example large_file -- input.csv   # an existing file
+cargo run --release --example large_file -- all 10000000 # every scenario
+cargo run --release --example large_file -- deposits 50000000
 ```
 
-Row counts generate a seeded CSV in the temp directory (deleted afterwards)
-with a realistic mix: mostly deposits and withdrawals, some disputes and
-resolves, rare chargebacks. Each file is processed once from disk, and peak
-heap is measured exactly by a counting allocator.
+Row counts generate a seeded CSV in the temp directory (deleted afterwards).
+Each file is processed once from disk, and peak heap is measured exactly by a
+counting allocator. A scenario name applies to the counts after it:
+
+| Scenario | Rows | Worst case for |
+|---|---|---|
+| `realistic` (default) | mostly deposits and withdrawals, some disputes and resolves, rare chargebacks | – |
+| `deposits` | every row a deposit with a new tx ID, over every client | memory: every row is stored |
+| `disputes` | half deposits, then disputes and resolves of random earlier deposits | lookups: random access into a large map |
+| `hostile` | every partner error and invalid-row kind, mixed-case types, padded fields, amounts up to 10¹² | correctness, and the rejection paths |
 
 Per-stage timings (parse, engine, full pipeline) use the built-in benchmark
 harness, which needs nightly:
@@ -131,12 +139,12 @@ wraps it with a file and stdout.
   precision, and an empty input. A further test feeds a reader that fails
   partway and checks the run fails without writing anything.
 - **Large-data tests** in [`tests/large_data.rs`](tests/large_data.rs).
-  Seeded 100k-row files, over every client ID and over just 50 clients
-  (thousands of interleaved transactions each), are checked against an
-  independent reference model. The model shares no code with the crate: it
+  Seeded 100k-row files of every scenario above, realistic and hostile also
+  over just 50 clients (thousands of interleaved transactions each), are
+  checked against an independent reference model. The model shares no code with the crate: it
   splits rows by hand, keeps amounts as integer ten-thousandths, and applies
   the rules as plainly as possible. Every account's final balances, the
-  number of rejected rows, and output invariants (sorted clients, 4 decimal
+  numbers of invalid and rejected rows, and output invariants (sorted clients, 4 decimal
   places, `total = available + held`) must match. The test also fails if the
   data stops exercising chargebacks, locked accounts, insufficient funds or
   negative balances. 5M-row versions are `#[ignore]`d locally and run in CI
@@ -196,12 +204,27 @@ wraps it with a file and stdout.
   | 10M | 333 MB | 5.9 s | 1.7 M | 319 MB |
   | 50M | 1.7 GB | 32.5 s | 1.5 M | 1.26 GB |
 
-  - **Speed is constant per row.** Throughput doesn't degrade with file size.
-    Parsing the CSV takes about 80% of the time.
+  Worst-case scenarios at 10M rows (`large_file -- all 10000000`):
+
+  | Scenario | File | Time | Rows/s | Peak heap |
+  |---|---|---|---|---|
+  | realistic | 333 MB | 6.0 s | 1.7 M | 319 MB |
+  | deposits | 336 MB | 5.5 s | 1.8 M | 634 MB |
+  | disputes | 291 MB | 5.9 s | 1.7 M | 319 MB |
+  | hostile | 326 MB | 6.8 s | 1.5 M | 161 MB |
+
+  - **Speed is constant per row.** Throughput doesn't degrade with file size
+    or access pattern: random lookups into millions of deposits (`disputes`)
+    run as fast as realistic data, because parsing the CSV takes about 80% of
+    the time. Hostile input is ~12% slower, from building errors for the
+    rejected and invalid rows.
   - **Memory grows with stored deposits, not file size.** About 60% of the
-    rows are deposits, and each costs ~40–50 bytes at peak (a ~25-byte entry,
-    plus `HashMap` spare capacity and resizing). Accounts add at most a few
-    MB. Withdrawals and dispute rows cost nothing once applied.
+    rows are deposits. Each is a 24-byte entry plus a 1-byte control byte,
+    but the `HashMap` doubles its capacity in steps and briefly holds both
+    tables while it does, so the cost at peak is ~30–75 bytes per deposit
+    depending on where the count falls in that cycle: ~42 in the realistic
+    runs, ~63 when every row is a deposit. Accounts add at most a few MB.
+    Withdrawals and dispute rows cost nothing once applied.
 - **Concurrent streams.** `process` is generic over `Read` and `Write`, and an
   `Engine` has no global state, so a server could run one engine per TCP
   stream.
@@ -209,8 +232,9 @@ wraps it with a file and stdout.
 ### Limits and what I'd change for production
 
 - **Stored deposits grow without bound.** Transaction IDs span the full `u32`
-  range, so in the worst case all ~4.3 billion are deposits, about 180 GB at
-  the measured cost. A production system would bound this, e.g. a dispute
+  range, so in the worst case all ~4.3 billion are deposits: 2³³ map slots of
+  25 bytes, about 215 GB, peaking around 320 GB while the last resize holds
+  the old table too. A production system would bound this, e.g. a dispute
   window after which deposits are evicted, or an on-disk store. Cheaper
   entries would help too: storing the amount as an `i64` of ten-thousandths
   instead of a 16-byte `Decimal`, and removing deposits once resolved or

@@ -16,21 +16,81 @@ pub struct Config {
     pub rows: usize,
     pub clients: u16,
     pub seed: u64,
+    pub scenario: Scenario,
 }
 
 impl Config {
-    /// `rows` rows over every possible client, with a fixed seed.
+    /// `rows` realistic rows over every possible client, with a fixed seed.
     pub fn rows(rows: usize) -> Self {
         Self {
             rows,
             clients: u16::MAX,
             seed: 0x5EED,
+            scenario: Scenario::Realistic,
         }
+    }
+
+    pub fn scenario(self, scenario: Scenario) -> Self {
+        Self { scenario, ..self }
     }
 }
 
-/// Generates a CSV with a header and `config.rows` rows, in roughly the mix a
-/// real feed might have (per 10,000 rows):
+/// What kind of feed to generate. Everything but `Realistic` is a worst case
+/// for one aspect of the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scenario {
+    /// A plausible mix of transactions (see [`write_csv`]).
+    Realistic,
+    /// Worst case for memory: every row is a deposit with a new transaction
+    /// ID, cycling through every client. Every row is stored and none is ever
+    /// freed, so memory grows with the whole input.
+    Deposits,
+    /// Worst case for lookups: the first half of the rows are deposits, the
+    /// rest alternate disputes and resolves of deposits picked at random from
+    /// all of them. Every row after the first half is a random access into a
+    /// map of `rows / 2` deposits, which defeats the CPU cache.
+    Disputes,
+    /// Worst case for correctness: every kind of partner error and invalid
+    /// row, mixed in with valid transactions, with mixed-case types, padded
+    /// fields, missing trailing columns and amounts up to 10¹². See
+    /// [`Generator::hostile`].
+    Hostile,
+}
+
+impl Scenario {
+    pub const ALL: [Self; 4] = [
+        Self::Realistic,
+        Self::Deposits,
+        Self::Disputes,
+        Self::Hostile,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Realistic => "realistic",
+            Self::Deposits => "deposits",
+            Self::Disputes => "disputes",
+            Self::Hostile => "hostile",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// Generates a CSV with a header and `config.rows` rows.
+pub fn generate(config: Config) -> String {
+    let mut out = Vec::with_capacity(config.rows * 32 + 32);
+    // Writing to a Vec can't fail, and every row is ASCII.
+    let _ = write_csv(config, &mut out);
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Like [`generate`], but streams rows to `out`, so files far larger than
+/// memory can be written. Wrap files in a `BufWriter`.
+///
+/// The `Realistic` mix, per 10,000 rows:
 ///
 /// | rows  | kind                                           |
 /// |-------|------------------------------------------------|
@@ -47,63 +107,264 @@ impl Config {
 ///
 /// Rejections still happen naturally (withdrawals beyond the balance, rows for
 /// locked accounts), so the engine's error paths are exercised too.
-pub fn generate(config: Config) -> String {
-    let mut out = Vec::with_capacity(config.rows * 32 + 32);
-    // Writing to a Vec can't fail, and every row is ASCII.
-    let _ = write_csv(config, &mut out);
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// Like [`generate`], but streams rows to `out`, so files far larger than
-/// memory can be written. Wrap files in a `BufWriter`.
 ///
 /// # Errors
 ///
 /// Returns any error from writing to `out`.
 pub fn write_csv(config: Config, mut out: impl Write) -> io::Result<()> {
-    let mut rng = SplitMix64(config.seed);
     out.write_all(b"type, client, tx, amount\n")?;
-
-    // (tx, client) of deposits, so disputes can reference real ones.
-    let mut deposits: Vec<(u32, u16)> = Vec::new();
-    // Deposits currently being disputed, to resolve or charge back.
-    let mut disputed: Vec<(u32, u16)> = Vec::new();
-
+    let mut generator = Generator {
+        config,
+        rng: SplitMix64(config.seed),
+        deposits: Vec::new(),
+        disputed: Vec::new(),
+        resolved: Vec::new(),
+        withdrawals: Vec::new(),
+    };
     for i in 0..config.rows {
         let tx = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        let client = 1 + (rng.next() % u64::from(config.clients)) as u16;
-        let roll = rng.next() % 10_000;
-
-        match roll {
-            0..6_000 => {
-                deposits.push((tx, client));
-                writeln!(out, "deposit, {client}, {tx}, {}", amount(&mut rng))
-            }
-            6_000..8_800 => writeln!(out, "withdrawal, {client}, {tx}, {}", amount(&mut rng)),
-            8_800..9_500 if !deposits.is_empty() => {
-                let (tx, client) = deposits.swap_remove(rng.below(deposits.len()));
-                disputed.push((tx, client));
-                writeln!(out, "dispute, {client}, {tx},")
-            }
-            9_500..9_999 if !disputed.is_empty() => {
-                let (tx, client) = disputed.swap_remove(rng.below(disputed.len()));
-                writeln!(out, "resolve, {client}, {tx},")
-            }
-            9_999 if !disputed.is_empty() => {
-                let (tx, client) = disputed.swap_remove(rng.below(disputed.len()));
-                writeln!(out, "chargeback, {client}, {tx},")
-            }
-            // A dispute-type roll with nothing to dispute yet: deposit instead.
-            _ => {
-                deposits.push((tx, client));
-                writeln!(out, "deposit, {client}, {tx}, {}", amount(&mut rng))
-            }
+        match config.scenario {
+            Scenario::Realistic => generator.realistic(&mut out, tx),
+            Scenario::Deposits => generator.deposits(&mut out, i, tx),
+            Scenario::Disputes => generator.disputes(&mut out, i, tx),
+            Scenario::Hostile => generator.hostile(&mut out, tx),
         }?;
     }
     Ok(())
 }
 
-/// An amount from 0.0001 to 1,000.0000, with up to 4 decimal places.
+/// A row before formatting: type, client, tx, and the amount column (`None`
+/// leaves the column off entirely).
+type Row = (String, String, String, Option<String>);
+
+/// Row-by-row state: the (tx, client) of earlier rows, so later ones can refer
+/// to them.
+struct Generator {
+    config: Config,
+    rng: SplitMix64,
+    /// Deposits not (yet) disputed.
+    deposits: Vec<(u32, u16)>,
+    /// Deposits currently disputed, to resolve or charge back.
+    disputed: Vec<(u32, u16)>,
+    /// Resolved deposits (`Hostile` only), to try disputing again.
+    resolved: Vec<(u32, u16)>,
+    /// Withdrawals (`Hostile` only), to try disputing.
+    withdrawals: Vec<(u32, u16)>,
+}
+
+impl Generator {
+    fn random_client(&mut self) -> u16 {
+        1 + (self.rng.next() % u64::from(self.config.clients)) as u16
+    }
+
+    fn realistic(&mut self, out: &mut impl Write, tx: u32) -> io::Result<()> {
+        let client = self.random_client();
+        let roll = self.rng.next() % 10_000;
+        let rng = &mut self.rng;
+
+        match roll {
+            0..6_000 => {
+                self.deposits.push((tx, client));
+                writeln!(out, "deposit, {client}, {tx}, {}", amount(rng))
+            }
+            6_000..8_800 => writeln!(out, "withdrawal, {client}, {tx}, {}", amount(rng)),
+            8_800..9_500 if !self.deposits.is_empty() => {
+                let (tx, client) = take_random(&mut self.deposits, rng);
+                self.disputed.push((tx, client));
+                writeln!(out, "dispute, {client}, {tx},")
+            }
+            9_500..9_999 if !self.disputed.is_empty() => {
+                let (tx, client) = take_random(&mut self.disputed, rng);
+                writeln!(out, "resolve, {client}, {tx},")
+            }
+            9_999 if !self.disputed.is_empty() => {
+                let (tx, client) = take_random(&mut self.disputed, rng);
+                writeln!(out, "chargeback, {client}, {tx},")
+            }
+            // A dispute-type roll with nothing to dispute yet: deposit instead.
+            _ => {
+                self.deposits.push((tx, client));
+                writeln!(out, "deposit, {client}, {tx}, {}", amount(rng))
+            }
+        }
+    }
+
+    fn deposits(&mut self, out: &mut impl Write, i: usize, tx: u32) -> io::Result<()> {
+        let client = 1 + (i % usize::from(self.config.clients)) as u16;
+        writeln!(out, "deposit, {client}, {tx}, {}", amount(&mut self.rng))
+    }
+
+    fn disputes(&mut self, out: &mut impl Write, i: usize, tx: u32) -> io::Result<()> {
+        if i < self.config.rows / 2 || (self.deposits.is_empty() && self.disputed.is_empty()) {
+            let client = self.random_client();
+            self.deposits.push((tx, client));
+            return writeln!(out, "deposit, {client}, {tx}, {}", amount(&mut self.rng));
+        }
+
+        let rng = &mut self.rng;
+        let dispute =
+            !self.deposits.is_empty() && (self.disputed.is_empty() || rng.next() % 2 == 0);
+        if dispute {
+            let (tx, client) = take_random(&mut self.deposits, rng);
+            self.disputed.push((tx, client));
+            writeln!(out, "dispute, {client}, {tx},")
+        } else {
+            // A resolved deposit can't be disputed again, so it leaves the
+            // pools for good.
+            let (tx, client) = take_random(&mut self.disputed, rng);
+            writeln!(out, "resolve, {client}, {tx},")
+        }
+    }
+
+    /// One row of the `Hostile` mix, per 10,000 rows:
+    ///
+    /// | rows  | kind                                                  |
+    /// |-------|-------------------------------------------------------|
+    /// | 3,000 | deposit                                               |
+    /// | 1,500 | withdrawal (amounts up to 10¹², so often too much)    |
+    /// |   800 | dispute of an earlier deposit                         |
+    /// |   500 | resolve of a disputed deposit                         |
+    /// |     1 | chargeback of a disputed deposit                      |
+    /// |   499 | deposit reusing an earlier deposit's transaction ID   |
+    /// |   500 | dispute, resolve or chargeback of an unknown tx       |
+    /// |   500 | dispute, resolve or chargeback by the wrong client    |
+    /// |   500 | resolve or chargeback of an undisputed deposit        |
+    /// |   500 | dispute of a disputed or resolved deposit             |
+    /// |   300 | dispute of a withdrawal                               |
+    /// |   400 | invalid: unknown transaction type                     |
+    /// |   400 | invalid: zero, negative, missing or garbage amount    |
+    /// |   300 | invalid: client or tx ID out of range                 |
+    /// |   300 | invalid: dispute, resolve or chargeback with amount   |
+    ///
+    /// Rows whose pool is still empty (nothing to dispute yet) become
+    /// deposits. Every row also gets random letter case in its type and
+    /// random spaces and tabs around its fields, and dispute-type rows
+    /// randomly drop the trailing amount column. None of that makes a row
+    /// invalid.
+    fn hostile(&mut self, out: &mut impl Write, tx: u32) -> io::Result<()> {
+        let client = self.random_client();
+        let roll = self.rng.next() % 10_000;
+        let clients = self.config.clients;
+        let rng = &mut self.rng;
+
+        let row: Row = match roll {
+            1_500..3_000 => {
+                self.withdrawals.push((tx, client));
+                row("withdrawal", client, tx, Some(big_amount(rng)))
+            }
+            4_500..5_300 if !self.deposits.is_empty() => {
+                let (tx, client) = take_random(&mut self.deposits, rng);
+                self.disputed.push((tx, client));
+                dispute_row("dispute", client, tx, rng)
+            }
+            5_300..5_800 if !self.disputed.is_empty() => {
+                let (tx, client) = take_random(&mut self.disputed, rng);
+                self.resolved.push((tx, client));
+                dispute_row("resolve", client, tx, rng)
+            }
+            5_800 if !self.disputed.is_empty() => {
+                let (tx, client) = take_random(&mut self.disputed, rng);
+                dispute_row("chargeback", client, tx, rng)
+            }
+            5_801..6_300 if !self.deposits.is_empty() => {
+                let (old_tx, _) = pick_random(&self.deposits, rng);
+                row("deposit", client, old_tx, Some(big_amount(rng)))
+            }
+            6_300..6_800 => {
+                // Above every generated tx ID, so never a real deposit.
+                let unknown = u32::MAX - tx;
+                dispute_row(any_dispute_kind(rng), client, unknown, rng)
+            }
+            6_800..7_300 if !self.deposits.is_empty() && clients > 1 => {
+                let (tx, owner) = pick_random(&self.deposits, rng);
+                let other = owner % clients + 1;
+                dispute_row(any_dispute_kind(rng), other, tx, rng)
+            }
+            7_300..7_800 if !self.deposits.is_empty() => {
+                let (tx, client) = pick_random(&self.deposits, rng);
+                let kind = ["resolve", "chargeback"][rng.below(2)];
+                dispute_row(kind, client, tx, rng)
+            }
+            7_800..8_300 if !self.disputed.is_empty() || !self.resolved.is_empty() => {
+                let use_resolved =
+                    self.disputed.is_empty() || (!self.resolved.is_empty() && rng.next() % 2 == 0);
+                let pool = if use_resolved {
+                    &self.resolved
+                } else {
+                    &self.disputed
+                };
+                let (tx, client) = pick_random(pool, rng);
+                dispute_row("dispute", client, tx, rng)
+            }
+            8_300..8_600 if !self.withdrawals.is_empty() => {
+                let (tx, client) = pick_random(&self.withdrawals, rng);
+                dispute_row("dispute", client, tx, rng)
+            }
+            8_600..9_000 => {
+                let kind = ["transfer", "refund", "deposits", "", "withdraw"][rng.below(5)];
+                row(kind, client, tx, Some(amount(rng)))
+            }
+            9_000..9_400 => {
+                let kind = ["deposit", "withdrawal"][rng.below(2)];
+                let bad = ["0", "0.0000", "-5.0", "", "abc", "1.2.3"][rng.below(6)];
+                let amount = (rng.next() % 4 != 0).then(|| bad.to_string());
+                row(kind, client, tx, amount)
+            }
+            9_400..9_700 => {
+                let (client, tx) = if rng.next() % 2 == 0 {
+                    ("65536".to_string(), tx.to_string())
+                } else {
+                    (client.to_string(), "4294967296".to_string())
+                };
+                ("deposit".into(), client, tx, Some(amount(rng)))
+            }
+            9_700..10_000 if !self.deposits.is_empty() => {
+                let (tx, client) = pick_random(&self.deposits, rng);
+                row(any_dispute_kind(rng), client, tx, Some(amount(rng)))
+            }
+            // Deposits, and any roll whose pool is still empty.
+            _ => {
+                self.deposits.push((tx, client));
+                row("deposit", client, tx, Some(big_amount(rng)))
+            }
+        };
+
+        let (kind, client, tx, amount) = row;
+        let rng = &mut self.rng;
+        let kind = random_case(&kind, rng);
+        let [a, b, c, d, e, f] = std::array::from_fn(|_| pad(rng));
+        write!(out, "{a}{kind}{b},{c}{client}{d},{e}{tx}{f}")?;
+        if let Some(amount) = amount {
+            let [a, b] = std::array::from_fn(|_| pad(rng));
+            write!(out, ",{a}{amount}{b}")?;
+        }
+        writeln!(out)
+    }
+}
+
+fn row(kind: &str, client: u16, tx: u32, amount: Option<String>) -> Row {
+    (kind.into(), client.to_string(), tx.to_string(), amount)
+}
+
+/// A dispute-type row, with an empty amount column or none at all.
+fn dispute_row(kind: &str, client: u16, tx: u32, rng: &mut SplitMix64) -> Row {
+    let amount = (rng.next() % 2 == 0).then(String::new);
+    row(kind, client, tx, amount)
+}
+
+fn any_dispute_kind(rng: &mut SplitMix64) -> &'static str {
+    ["dispute", "resolve", "chargeback"][rng.below(3)]
+}
+
+fn take_random(pool: &mut Vec<(u32, u16)>, rng: &mut SplitMix64) -> (u32, u16) {
+    pool.swap_remove(rng.below(pool.len()))
+}
+
+fn pick_random(pool: &[(u32, u16)], rng: &mut SplitMix64) -> (u32, u16) {
+    pool[rng.below(pool.len())]
+}
+
+/// An amount from 0.0001 to 1,000.0000, with exactly 4 decimal places.
 fn amount(rng: &mut SplitMix64) -> String {
     let ten_thousandths = 1 + rng.next() % 10_000_000;
     format!(
@@ -111,6 +372,45 @@ fn amount(rng: &mut SplitMix64) -> String {
         ten_thousandths / 10_000,
         ten_thousandths % 10_000
     )
+}
+
+/// A positive amount with 0 to 4 decimal places, usually under 1,000 but one
+/// in ten up to 10¹².
+fn big_amount(rng: &mut SplitMix64) -> String {
+    let whole = match rng.next() % 10 {
+        0 => rng.next() % 1_000_000_000_000,
+        _ => rng.next() % 1_000,
+    };
+    let decimals = rng.below(5);
+    let fraction = rng.next() % 10_u64.pow(decimals as u32);
+    // Never zero: that's an invalid row, which this isn't meant to be.
+    let whole = if whole == 0 && fraction == 0 {
+        1
+    } else {
+        whole
+    };
+    match decimals {
+        0 => whole.to_string(),
+        d => format!("{whole}.{fraction:0d$}"),
+    }
+}
+
+/// `deposit` → e.g. `dEPoSit`.
+fn random_case(s: &str, rng: &mut SplitMix64) -> String {
+    s.chars()
+        .map(|c| {
+            if rng.next() % 2 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Whitespace the reader must trim: usually none, sometimes spaces or a tab.
+fn pad(rng: &mut SplitMix64) -> &'static str {
+    ["", "", "", " ", "  ", "\t"][rng.below(6)]
 }
 
 /// SplitMix64: tiny, fast, and statistically fine for test data.
