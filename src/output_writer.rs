@@ -16,6 +16,11 @@ use crate::{
 ///
 /// Takes `(&ClientId, &Account)` pairs so a `BTreeMap<ClientId, Account>` can
 /// be passed with `.iter()`, giving rows sorted by client.
+///
+/// # Errors
+///
+/// Returns an error if writing to `output` fails, e.g. a closed pipe or a full
+/// disk.
 pub fn write_accounts<'a, W: io::Write>(
     output: W,
     accounts: impl IntoIterator<Item = (&'a ClientId, &'a Account)>,
