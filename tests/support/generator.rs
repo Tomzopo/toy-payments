@@ -255,7 +255,7 @@ impl Generator {
     /// |   500 | dispute of a disputed or resolved deposit             |
     /// |   300 | dispute of a withdrawal                               |
     /// |   400 | invalid: unknown transaction type                     |
-    /// |   400 | invalid: zero, negative, missing or garbage amount    |
+    /// |   400 | invalid: bad, missing or comma-split amount           |
     /// |   300 | invalid: client or tx ID out of range                 |
     /// |   300 | invalid: dispute, resolve or chargeback with amount   |
     ///
@@ -330,7 +330,9 @@ impl Generator {
             }
             9_000..9_400 => {
                 let kind = ["deposit", "withdrawal"][rng.below(2)];
-                let bad = ["0", "0.0000", "-5.0", "", "abc", "1.2.3"][rng.below(6)];
+                let bad = [
+                    "0", "0.0000", "-5.0", "", "abc", "1.2.3", "1,000.00", "1.0,",
+                ][rng.below(8)];
                 let amount = (rng.next() % 4 != 0).then(|| bad.to_string());
                 row(kind, client, tx, amount)
             }
