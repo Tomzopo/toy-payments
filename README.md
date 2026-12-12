@@ -181,3 +181,27 @@ Tests:
 
 - IDs are assumed unique. A deposit reusing an earlier deposit's ID is
   rejected, keeping the first.
+
+## AI usage
+
+I used Claude Code with Claude Opus 5.5 as a pair programmer, working from
+my direction:
+
+- **I set up the initial structure** (the CLI, transaction types, amount
+  parsing and the streaming input parser) with small, closely directed help,
+  until I had a feel for the design I wanted.
+- **Design and decisions were mine.** I set the goals (correctness through
+  types, streaming, server-ready, clean stdout), chose each business rule in
+  [Assumptions](#assumptions), and made the trade-offs, e.g. memory over
+  throughput for deposits, rejecting extra columns, and capping balances.
+- **Claude wrote much of the later code, tests and docs** from that
+  direction: the test generator and reference model, benchmarks, refactors,
+  and drafts of this README.
+- **I reviewed every change** through a pull request before merging, and
+  pushed back where I disagreed.
+- **Claims are checked, not trusted.** Behaviour is pinned by unit, golden
+  and large-data tests. Mutation checks (deliberately breaking the engine)
+  confirmed the tests catch real bugs, and performance figures come from
+  runs you can reproduce.
+- **An outside AI review** raised Decimal rounding near its limit, which led
+  to the balance cap.
