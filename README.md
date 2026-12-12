@@ -112,9 +112,12 @@ Tests:
 - **Balances are capped at ±10²⁰.** Beyond ~7.9 × 10²⁴, `Decimal` silently
   rounds instead of failing. The cap keeps every balance exact.
 - **Changes are all-or-nothing.** A rejected transaction changes nothing.
-- **Bad rows are skipped, not fatal.** Only failing to open, read or write
-  ends the run. A read failure partway writes nothing, since partial
-  balances would be wrong.
+- **A bad row is skipped, but a failed read stops the run.** A bad row loses
+  one known transaction, which is logged and counted. An I/O error partway
+  through (e.g. a disk or network failure) loses an unknown number of the
+  rows after it. So the run fails and writes nothing, rather than output that
+  looks complete but isn't. Failing to open the input or write the output
+  also stops the run.
 
 ## Efficiency
 
