@@ -20,3 +20,4 @@ logs will end up mixed in with the output.
 ## Assumptions
 
 - Amounts in the input.csv don't contain regional specific thousand separators or other readability separators
+- Invalid rows (unknown type, bad amount, wrong column count etc.) are skipped rather than stopping the whole run. Currently skipped rows are only logged if `--verbose` is enabled. Typically alert or handle differently

@@ -1,11 +1,20 @@
+pub mod input_parser;
 pub mod transaction;
 
-use std::path::Path;
+use std::{fs::File, path::Path};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::*;
 
-pub fn run(input: &Path) -> Result<()> {
-    debug!("{}", input.display());
+pub fn run(path: &Path) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("couldn't open {}", path.display()))?;
+
+    for row in input_parser::read_transactions(file) {
+        match row {
+            Ok(tx) => debug!(?tx, "read transaction"),
+            Err(err) => warn!(%err, "skipping invalid row"),
+        }
+    }
+
     Ok(())
 }
