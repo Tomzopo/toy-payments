@@ -55,30 +55,30 @@ input.csv ──> input_parser ──> Transaction ──> Engine ──> output
                                       Account + StoredDeposit
 ```
 
-| Module | Role |
-|---|---|
-| `pipeline` | `run` and `process`: the main loop |
-| `summary` | Counts of skipped rows |
-| `input_parser` | CSV rows to `Transaction`s, one `Result` per row |
-| `transaction` | `Transaction` and the row rules |
-| `ids` | `ClientId` and `TransactionId` |
-| `account` | Balances, and the only code that changes them |
-| `transaction_state` | Dispute lifecycle of a deposit |
-| `engine` | Applies each transaction to its account and deposit |
-| `output_writer` | Accounts to CSV |
+| Module              | Role                                                |
+| ------------------- | --------------------------------------------------- |
+| `pipeline`          | `run` and `process`: the main loop                  |
+| `summary`           | Counts of skipped rows                              |
+| `input_parser`      | CSV rows to `Transaction`s, one `Result` per row    |
+| `transaction`       | `Transaction` and the row rules                     |
+| `ids`               | `ClientId` and `TransactionId`                      |
+| `account`           | Balances, and the only code that changes them       |
+| `transaction_state` | Dispute lifecycle of a deposit                      |
+| `engine`            | Applies each transaction to its account and deposit |
+| `output_writer`     | Accounts to CSV                                     |
 
 ### Dependencies
 
-| Crate | Why |
-|---|---|
-| `csv` | Streaming CSV reading and writing |
-| `serde` | Typed row parsing |
-| `rust_decimal` | Exact decimal amounts (floats drift) |
-| `anyhow` | Context on fatal errors |
-| `thiserror` | Error messages on each variant |
-| `clap` | Command-line arguments |
-| `tracing`, `tracing-subscriber` | Debug logging to stderr, compiled out of release builds |
-| `rstest`, `rust_decimal_macros` (dev) | Table-driven tests, `dec!` literals |
+| Crate                                 | Why                                                     |
+| ------------------------------------- | ------------------------------------------------------- |
+| `csv`                                 | Streaming CSV reading and writing                       |
+| `serde`                               | Typed row parsing                                       |
+| `rust_decimal`                        | Exact decimal amounts (floats drift)                    |
+| `anyhow`                              | Context on fatal errors                                 |
+| `thiserror`                           | Error messages on each variant                          |
+| `clap`                                | Command-line arguments                                  |
+| `tracing`, `tracing-subscriber`       | Debug logging to stderr, compiled out of release builds |
+| `rstest`, `rust_decimal_macros` (dev) | Table-driven tests, `dec!` literals                     |
 
 ## Correctness
 
