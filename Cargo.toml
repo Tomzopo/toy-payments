@@ -6,5 +6,9 @@ authors = ["Thomas 'Tomzopo' Stewart <thomas.stewart0494@gmail.com>"]
 
 [dependencies]
 anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
+rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tracing = { version = "0.1.44", features = ["release_max_level_off"] }
+tracing-subscriber = "0.3.23"
