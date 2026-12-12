@@ -52,4 +52,17 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      # Everything except benches, which need nightly (see the bench job).
+      - run: cargo clippy --lib --bins --tests --examples --all-features -- -D warnings
+
+  bench:
+    name: Benches (nightly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly # benches use the built-in #[bench] harness
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Lints and compiles the benches without running them.
+      - run: cargo clippy --benches --all-features -- -D warnings

@@ -47,6 +47,29 @@ toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build w
 cargo test
 ```
 
+### Performance
+
+Speed and peak memory on large files (stable Rust):
+
+```sh
+cargo run --release --example large_file                # 1M and 10M rows
+cargo run --release --example large_file -- 50000000    # any row counts
+cargo run --release --example large_file -- input.csv   # an existing file
+```
+
+Row counts generate a seeded CSV in the temp directory (deleted afterwards)
+with a realistic mix: mostly deposits and withdrawals, some disputes and
+resolves, rare chargebacks. Each file is processed once from disk, and peak
+heap is measured exactly by a counting allocator.
+
+Per-stage timings (parse, engine, full pipeline) use the built-in benchmark
+harness, which needs nightly:
+
+```sh
+cargo +nightly bench            # all stages at 1k, 100k and 1M rows
+cargo +nightly bench engine     # filter by name, e.g. a stage or rows_1m
+```
+
 ## Design
 
 ```text
@@ -110,9 +133,13 @@ wraps it with a file and stdout.
 ## Safety and error handling
 
 - **No panics on input.** Clippy denies `unwrap`, `expect`, `panic!`, `todo!`
-  and `unimplemented!` outside tests, and `unsafe` is forbidden. The one
-  justified `expect` (the CSV reader always gives a record a position) carries
-  an `#[expect(..., reason = "...")]` explaining why.
+  and `unimplemented!` outside tests. The one justified `expect` (the CSV
+  reader always gives a record a position) carries an
+  `#[expect(..., reason = "...")]` explaining why.
+- **No `unsafe` in the program.** `unsafe` is denied everywhere. The only
+  exception is the counting allocator in the `large_file` measurement tool,
+  which can't be written without it and only forwards to the system
+  allocator.
 - **Overflow is an error, not a crash.** `Decimal`'s `+` panics on overflow, so
   every balance change uses checked arithmetic and is rejected if it, or the
   resulting total, wouldn't fit.
@@ -148,9 +175,21 @@ wraps it with a file and stdout.
     seen.
   - **Deposits use a `HashMap`.** They may number in the millions and are only
     ever looked up by ID, never iterated.
-- **Measured:** 1,000,000 random rows (deposits, withdrawals and disputes over
-  1,000 clients) take about 1 s and 55 MB peak memory in a release build on an
-  Apple Silicon laptop. Nearly all of the memory is the ~700k stored deposits.
+- **Measured** with `cargo run --release --example large_file` on an Apple
+  Silicon laptop:
+
+  | Rows | File | Time | Rows/s | Peak heap |
+  |---|---|---|---|---|
+  | 1M | 32 MB | 0.6 s | 1.7 M | 43 MB |
+  | 10M | 333 MB | 5.9 s | 1.7 M | 319 MB |
+  | 50M | 1.7 GB | 32.5 s | 1.5 M | 1.26 GB |
+
+  - **Speed is constant per row.** Throughput doesn't degrade with file size.
+    Parsing the CSV takes about 80% of the time.
+  - **Memory grows with stored deposits, not file size.** About 60% of the
+    rows are deposits, and each costs ~40–50 bytes at peak (a ~25-byte entry,
+    plus `HashMap` spare capacity and resizing). Accounts add at most a few
+    MB. Withdrawals and dispute rows cost nothing once applied.
 - **Concurrent streams.** `process` is generic over `Read` and `Write`, and an
   `Engine` has no global state, so a server could run one engine per TCP
   stream.
@@ -158,9 +197,12 @@ wraps it with a file and stdout.
 ### Limits and what I'd change for production
 
 - **Stored deposits grow without bound.** Transaction IDs span the full `u32`
-  range, and in the worst case every one is a deposit. A production system
-  would bound this, e.g. a dispute window after which deposits are evicted, or
-  an on-disk store.
+  range, so in the worst case all ~4.3 billion are deposits, about 180 GB at
+  the measured cost. A production system would bound this, e.g. a dispute
+  window after which deposits are evicted, or an on-disk store. Cheaper
+  entries would help too: storing the amount as an `i64` of ten-thousandths
+  instead of a 16-byte `Decimal`, and removing deposits once resolved or
+  charged back (both final).
 - **Clients shared across streams.** Running one engine per stream assumes
   each client's transactions arrive on a single stream. If they don't,
   accounts need shared ownership. Sharding clients across worker tasks, each
