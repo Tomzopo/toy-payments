@@ -1,4 +1,4 @@
-use std::{error, fmt};
+//! A client's balances, and the rules every change to them must follow.
 
 use rust_decimal::Decimal;
 
@@ -34,13 +34,16 @@ pub struct Account {
 pub const MAX_BALANCE: Decimal = Decimal::from_parts(0x6310_0000, 0x6BC7_5E2D, 0x5, false, 0);
 
 /// Why an account rejected a change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AccountError {
     /// The account was frozen by a chargeback and accepts nothing further.
+    #[error("account is locked")]
     Locked,
     /// A withdrawal of more than the available funds.
+    #[error("insufficient available funds")]
     InsufficientFunds,
     /// Available, held or total would go beyond ±[`MAX_BALANCE`].
+    #[error("balance would exceed the 10^20 limit")]
     Overflow,
 }
 
@@ -175,18 +178,6 @@ impl Account {
         }
     }
 }
-
-impl fmt::Display for AccountError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Locked => "account is locked",
-            Self::InsufficientFunds => "insufficient available funds",
-            Self::Overflow => "balance would exceed the 10^20 limit",
-        })
-    }
-}
-
-impl error::Error for AccountError {}
 
 #[cfg(test)]
 mod tests {

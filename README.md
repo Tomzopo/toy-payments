@@ -72,6 +72,8 @@ input.csv ──> input_parser ──> Transaction ──> Engine ──> output
 
 | Module | Responsibility |
 |---|---|
+| `pipeline` | `run` and `process`: parse, apply and count each row, then write the accounts |
+| `summary` | Counts of invalid rows and ignored transactions, reported even when logging is off |
 | `input_parser` | Streams CSV rows into `Transaction`s, one `Result` per row |
 | `transaction` | `Transaction` and `TransactionKind`, and the row rules (which kinds need an amount, amounts must be positive) |
 | `ids` | `ClientId` and `TransactionId` |
@@ -80,8 +82,29 @@ input.csv ──> input_parser ──> Transaction ──> Engine ──> output
 | `engine` | Routes each transaction to the right account and stored deposit |
 | `output_writer` | Writes accounts as CSV with 4 decimal places |
 
-`lib.rs` exposes `process(impl Read, impl Write)`, the whole pipeline. `run`
-wraps it with a file and stdout.
+`process(impl Read, impl Write)` is the whole pipeline; `run` wraps it with a
+file and stdout. `lib.rs` re-exports both, and its crate docs give a reading
+order through the modules.
+
+### Dependencies
+
+| Crate | Why |
+|---|---|
+| `csv` | Streaming, record-at-a-time reading and writing, with whitespace trimming and a flexible column count built in |
+| `serde` | Derives row deserialization, so each field's type is checked as it's read |
+| `rust_decimal` | Exact base-10 arithmetic for amounts. Floats can't represent `0.1` exactly and would drift. `serde-with-str` parses amounts from their text form |
+| `anyhow` | Adds context to the few fatal errors (can't open, read or write) in the binary and pipeline |
+| `thiserror` | Derives `Display` and `Error` for the library's error enums, so each message sits on its variant |
+| `clap` | Argument parsing and `--help` for the input path and `--verbose` |
+| `tracing` | Per-row logs of skipped rows and ignored transactions. `release_max_level_off` compiles them out of release builds, so they cost nothing there |
+| `tracing-subscriber` | Prints those logs to stderr, keeping stdout for the CSV |
+
+Dev-only:
+
+| Crate | Why |
+|---|---|
+| `rstest` | Table-driven test cases, and one test per golden-file directory |
+| `rust_decimal_macros` | `dec!(1.5)` literals in tests |
 
 ## Correctness
 
@@ -250,7 +273,8 @@ Where the spec leaves a choice, these follow what a bank would do.
   after an amount (`deposit, 1, 1, 1.0,`). Ignoring extra fields would turn
   a thousands separator into a silently wrong amount: `deposit, 1, 1,
   1,000.00` would read as a deposit of 1.
-- Transaction types are case-insensitive (`deposit`, `Deposit`, `DEPOSIT`).
+- Header names and transaction types are case-insensitive (`deposit`,
+  `Deposit`, `DEPOSIT`).
 - Amounts are plain decimal numbers with `.` as the decimal point, e.g.
   `1`, `1.5`, `0001.2300`. `rust_decimal`'s parser also accepts a few
   programmer-style variants, which are read as numbers rather than rejected:

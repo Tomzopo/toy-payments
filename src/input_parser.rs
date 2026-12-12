@@ -1,20 +1,26 @@
-use std::{error, fmt, io, iter};
+//! Streams CSV rows into [`Transaction`]s, one result per row, so a bad row
+//! can be reported and skipped without losing the rest.
+
+use std::{io, iter};
 
 use csv::{ReaderBuilder, StringRecord, Trim};
 
 use crate::transaction::{Transaction, TransactionError, TransactionRecord};
 
 /// Why a row couldn't be read as a [`Transaction`].
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     /// Malformed CSV, or a field that didn't parse (unknown type, bad
     /// number). The error carries the row's position.
-    Csv(csv::Error),
+    #[error(transparent)]
+    Csv(#[from] csv::Error),
     /// A well-formed row that breaks a transaction rule.
+    #[error("line {line}: {err}")]
     Invalid { line: u64, err: TransactionError },
     /// More fields than the input has columns. Usually a stray delimiter, as
     /// in a thousands separator (`1,000.00`), which would otherwise read as a
     /// smaller amount plus an ignored extra column.
+    #[error("line {line}: {found} fields, expected at most {COLUMNS}")]
     TooManyFields { line: u64, found: usize },
 }
 
@@ -24,26 +30,6 @@ impl ParseError {
     /// should stop instead of skipping it.
     pub fn is_read_failure(&self) -> bool {
         matches!(self, Self::Csv(err) if err.is_io_error())
-    }
-}
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Csv(err) => err.fmt(f),
-            Self::Invalid { line, err } => write!(f, "line {line}: {err}"),
-            Self::TooManyFields { line, found } => {
-                write!(f, "line {line}: {found} fields, expected at most {COLUMNS}")
-            }
-        }
-    }
-}
-
-impl error::Error for ParseError {}
-
-impl From<csv::Error> for ParseError {
-    fn from(err: csv::Error) -> Self {
-        Self::Csv(err)
     }
 }
 
@@ -67,10 +53,15 @@ pub fn read_transactions<R: io::Read>(
         // following row until the next `"`, silently dropping valid rows. Off,
         // a quote is just an invalid character in its own row.
         .quoting(false)
-        .from_reader(Lowercase(input));
-    // A header that fails to read fails again on the first row, so it's
-    // reported there.
-    let headers = reader.headers().ok().cloned();
+        .from_reader(input);
+    // Lowercased so `Type, Client, ...` headers match too. A header that fails
+    // to read fails again on the first row, so it's reported there.
+    let headers = reader.headers().ok().map(|headers| {
+        headers
+            .iter()
+            .map(str::to_ascii_lowercase)
+            .collect::<StringRecord>()
+    });
     // Reused for every row, so reading doesn't allocate per row.
     let mut record = StringRecord::new();
 
@@ -103,20 +94,6 @@ fn parse_record(
     Transaction::try_from(parsed).map_err(|err| ParseError::Invalid { line, err })
 }
 
-/// Lowercases ASCII as it's read, so `Deposit` and `DEPOSIT` match `deposit`.
-///
-/// Applies to the whole input, not just the type column. Fine while every
-/// other field is numeric, but a free-text column would be lowercased too.
-struct Lowercase<R>(R);
-
-impl<R: io::Read> io::Read for Lowercase<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.0.read(buf)?;
-        buf[..n].make_ascii_lowercase();
-        Ok(n)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -144,7 +121,7 @@ mod tests {
     fn transaction(client: u16, tx: u32, kind: TransactionKind) -> Transaction {
         Transaction {
             client: ClientId(client),
-            tx: TransactionId(tx),
+            id: TransactionId(tx),
             kind,
         }
     }
@@ -195,6 +172,7 @@ mod tests {
     #[case::capitalised_type(&["Deposit, 1, 1, 1.0"], vec![deposit(1, 1, dec!(1.0))])]
     #[case::uppercase_type(&["WITHDRAWAL, 1, 1, 1.0"], vec![withdrawal(1, 1, dec!(1.0))])]
     #[case::mixed_case_type(&["ChargeBack, 1, 1"], vec![chargeback(1, 1)])]
+    #[case::uppercase_exponent(&["deposit, 1, 1, 1E-2"], vec![deposit(1, 1, dec!(0.01))])]
     #[case::whole_number_amount(&["deposit, 1, 1, 5"], vec![deposit(1, 1, dec!(5))])]
     #[case::leading_and_trailing_zeros(&["deposit, 1, 1, 0001.2300"], vec![deposit(1, 1, dec!(1.23))])]
     #[case::whitespace_only_amount(&["dispute, 1, 1,    "], vec![dispute(1, 1)])]
@@ -218,6 +196,7 @@ mod tests {
     #[case::no_trailing_newline("type,client,tx,amount\ndeposit, 1, 1, 1.0")]
     #[case::header_with_spaces("type, client, tx, amount\ndeposit, 1, 1, 1.0\n")]
     #[case::header_with_extra_whitespace("  type ,\tclient, tx ,  amount  \ndeposit, 1, 1, 1.0\n")]
+    #[case::uppercase_header("TYPE, Client, TX, AMOUNT\ndeposit, 1, 1, 1.0\n")]
     fn accepts_layout_variations(#[case] input: &str) {
         assert_eq!(
             parse(input).expect("input should parse"),

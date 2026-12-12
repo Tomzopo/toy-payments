@@ -12,7 +12,7 @@
 //! This only decides whether a transition is allowed. Moving funds between
 //! `available` and `held` is the account's job.
 
-use std::{error, fmt};
+use std::fmt;
 
 /// Where a stored deposit is in its dispute lifecycle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,7 +38,8 @@ pub enum DisputeEvent {
 
 /// `event` isn't allowed when a transaction is in state `from`, e.g. resolving
 /// a transaction that isn't under dispute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("can't {event} a transaction that is {from}")]
 pub struct InvalidTransition {
     pub from: TransactionState,
     pub event: DisputeEvent,
@@ -93,18 +94,6 @@ impl fmt::Display for DisputeEvent {
         })
     }
 }
-
-impl fmt::Display for InvalidTransition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "can't {} a transaction that is {}",
-            self.event, self.from
-        )
-    }
-}
-
-impl error::Error for InvalidTransition {}
 
 #[cfg(test)]
 mod tests {

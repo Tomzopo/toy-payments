@@ -1,9 +1,6 @@
 //! Applies transactions to client accounts, one at a time.
 
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    error, fmt,
-};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use rust_decimal::Decimal;
 
@@ -45,19 +42,23 @@ struct StoredDeposit {
 
 /// Why a transaction was rejected. The engine is unchanged when this is
 /// returned, and processing can continue with the next transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EngineError {
     /// The client's account refused the change.
-    Account(AccountError),
+    #[error(transparent)]
+    Account(#[from] AccountError),
     /// A deposit reusing the ID of an earlier deposit. The spec guarantees
     /// IDs are unique, so this is a partner error: the first deposit is kept
     /// and this one is dropped.
+    #[error("tx {0} is already used by an earlier deposit")]
     DuplicateDeposit(TransactionId),
     /// A dispute, resolve or chargeback referencing a tx that isn't a stored
     /// deposit: it doesn't exist, or it's a withdrawal.
+    #[error("no deposit with tx {0}")]
     UnknownDeposit(TransactionId),
     /// A dispute, resolve or chargeback from a client who doesn't own the
     /// referenced deposit.
+    #[error("tx {tx} belongs to client {owner}, not client {claimed_by}")]
     ClientMismatch {
         tx: TransactionId,
         owner: ClientId,
@@ -65,7 +66,8 @@ pub enum EngineError {
     },
     /// The deposit isn't in a state that allows this event, e.g. resolving a
     /// deposit that isn't disputed.
-    InvalidTransition(InvalidTransition),
+    #[error(transparent)]
+    InvalidTransition(#[from] InvalidTransition),
 }
 
 impl Engine {
@@ -80,35 +82,62 @@ impl Engine {
     /// changes when this happens.
     pub fn apply(&mut self, tx: Transaction) -> Result<(), EngineError> {
         let account = self.accounts.entry(tx.client).or_default();
-
         let event = match tx.kind {
             TransactionKind::Deposit { amount } => {
-                // Checked before crediting, so a dropped duplicate leaves the
-                // account untouched.
-                let Entry::Vacant(slot) = self.deposits.entry(tx.tx) else {
-                    return Err(EngineError::DuplicateDeposit(tx.tx));
-                };
-                account.deposit(amount)?;
-                slot.insert(StoredDeposit {
-                    client: tx.client,
-                    amount,
-                    state: TransactionState::default(),
-                });
-                return Ok(());
+                return Self::deposit(&mut self.deposits, account, tx, amount);
             }
             TransactionKind::Withdrawal { amount } => return Ok(account.withdraw(amount)?),
             TransactionKind::Dispute => DisputeEvent::Dispute,
             TransactionKind::Resolve => DisputeEvent::Resolve,
             TransactionKind::Chargeback => DisputeEvent::Chargeback,
         };
+        Self::dispute_event(&mut self.deposits, account, tx, event)
+    }
 
-        let deposit = self
-            .deposits
-            .get_mut(&tx.tx)
-            .ok_or(EngineError::UnknownDeposit(tx.tx))?;
+    /// Every account seen so far, sorted by client. Pass `.iter()` to
+    /// [`write_accounts`](crate::output_writer::write_accounts).
+    pub fn accounts(&self) -> &BTreeMap<ClientId, Account> {
+        &self.accounts
+    }
+
+    /// Credits the account and stores the deposit so it can be disputed.
+    ///
+    /// Takes the maps separately from `self` so the account borrowed from
+    /// one can be changed alongside the other.
+    fn deposit(
+        deposits: &mut BTreeMap<TransactionId, StoredDeposit>,
+        account: &mut Account,
+        tx: Transaction,
+        amount: Decimal,
+    ) -> Result<(), EngineError> {
+        // Checked before crediting, so a dropped duplicate leaves the account
+        // untouched.
+        let Entry::Vacant(slot) = deposits.entry(tx.id) else {
+            return Err(EngineError::DuplicateDeposit(tx.id));
+        };
+        account.deposit(amount)?;
+        slot.insert(StoredDeposit {
+            client: tx.client,
+            amount,
+            state: TransactionState::default(),
+        });
+        Ok(())
+    }
+
+    /// Moves the referenced deposit through its dispute lifecycle and moves
+    /// its funds to match.
+    fn dispute_event(
+        deposits: &mut BTreeMap<TransactionId, StoredDeposit>,
+        account: &mut Account,
+        tx: Transaction,
+        event: DisputeEvent,
+    ) -> Result<(), EngineError> {
+        let deposit = deposits
+            .get_mut(&tx.id)
+            .ok_or(EngineError::UnknownDeposit(tx.id))?;
         if deposit.client != tx.client {
             return Err(EngineError::ClientMismatch {
-                tx: tx.tx,
+                tx: tx.id,
                 owner: deposit.client,
                 claimed_by: tx.client,
             });
@@ -125,57 +154,6 @@ impl Engine {
         deposit.state = next;
         Ok(())
     }
-
-    /// Every account seen so far, sorted by client. Pass `.iter()` to
-    /// [`write_accounts`](crate::output_writer::write_accounts).
-    pub fn accounts(&self) -> &BTreeMap<ClientId, Account> {
-        &self.accounts
-    }
-}
-
-impl From<AccountError> for EngineError {
-    fn from(err: AccountError) -> Self {
-        Self::Account(err)
-    }
-}
-
-impl From<InvalidTransition> for EngineError {
-    fn from(err: InvalidTransition) -> Self {
-        Self::InvalidTransition(err)
-    }
-}
-
-impl fmt::Display for EngineError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Account(err) => err.fmt(f),
-            Self::DuplicateDeposit(tx) => {
-                write!(f, "tx {tx} is already used by an earlier deposit")
-            }
-            Self::UnknownDeposit(tx) => write!(f, "no deposit with tx {tx}"),
-            Self::ClientMismatch {
-                tx,
-                owner,
-                claimed_by,
-            } => write!(
-                f,
-                "tx {tx} belongs to client {owner}, not client {claimed_by}"
-            ),
-            Self::InvalidTransition(err) => err.fmt(f),
-        }
-    }
-}
-
-impl error::Error for EngineError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
-        match self {
-            Self::Account(err) => Some(err),
-            Self::InvalidTransition(err) => Some(err),
-            Self::DuplicateDeposit(_) | Self::UnknownDeposit(_) | Self::ClientMismatch { .. } => {
-                None
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -188,7 +166,7 @@ mod tests {
     fn tx(client: u16, tx: u32, kind: TransactionKind) -> Transaction {
         Transaction {
             client: ClientId(client),
-            tx: TransactionId(tx),
+            id: TransactionId(tx),
             kind,
         }
     }
