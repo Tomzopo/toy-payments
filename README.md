@@ -200,7 +200,9 @@ my direction:
 - **The large-file example and the benchmarks were very heavily AI
   written** (`examples/large_file.rs` and `benches/throughput.rs`). I added
   them to smoke-test my design at scale and out of interest, not as a core
-  part of the solution.
+  part of the solution. They did inform one decision: their memory
+  measurements are why deposits are stored in a `BTreeMap` rather than a
+  `HashMap`.
 - **I reviewed every change** through a pull request before merging, and
   pushed back where I disagreed.
 - **Claims are checked, not trusted.** Behaviour is pinned by unit, golden
