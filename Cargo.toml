@@ -19,7 +19,9 @@ rstest = "0.29.1"
 rust_decimal_macros = "1.40.0"
 
 [lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`, so the one documented exception can opt out: the
+# counting allocator in examples/large_file.rs. Library and binary code can't.
+unsafe_code = "deny"
 
 [lints.clippy]
 # Input is untrusted, so non-test code must handle failures rather than
@@ -33,3 +35,13 @@ unimplemented = "deny"
 dbg_macro = "deny"
 # Public fns returning Result must say when they fail, under `# Errors`.
 missing_errors_doc = "warn"
+
+# Only the #[bench] benches run under `cargo bench`, without listing every
+# unit test as ignored first.
+[lib]
+bench = false
+
+[[bin]]
+name = "toy-payments"
+path = "src/main.rs"
+bench = false
