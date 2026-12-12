@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use tracing::{debug, warn};
+use tracing::{debug, debug_span, field, warn};
 
 use crate::{engine::Engine, input_parser, output_writer, summary::Summary};
 
@@ -24,6 +24,7 @@ use crate::{engine::Engine, input_parser, output_writer, summary::Summary};
 /// skipped, and processing continues with the next row.
 pub fn run(path: &Path) -> Result<Summary> {
     let file = File::open(path).with_context(|| format!("couldn't open {}", path.display()))?;
+    debug!(path = %path.display(), "reading transactions");
     process(file, io::stdout().lock())
 }
 
@@ -55,16 +56,29 @@ pub fn process(input: impl Read, output: impl Write) -> Result<Summary> {
                 continue;
             }
         };
-        let (client, id) = (tx.client, tx.id);
-        match engine.apply(tx) {
-            Ok(()) => debug!(%client, tx = %id, "applied transaction"),
-            Err(err) => {
-                warn!(%client, tx = %id, %err, "ignoring transaction");
-                summary.ignored_transactions += 1;
-            }
+        // Tags every log line from applying this row with the row it came
+        // from.
+        let _row = debug_span!(
+            "tx",
+            kind = %tx.kind.name(),
+            client = %tx.client,
+            tx = %tx.id,
+            amount = tx.kind.amount().map(field::display),
+        )
+        .entered();
+        if let Err(err) = engine.apply(tx) {
+            warn!(%err, "ignoring transaction");
+            summary.ignored_transactions += 1;
         }
     }
 
+    debug!(
+        accounts = engine.accounts().len(),
+        stored_deposits = engine.stored_deposits(),
+        invalid_rows = summary.invalid_rows,
+        ignored_transactions = summary.ignored_transactions,
+        "finished reading, writing accounts"
+    );
     output_writer::write_accounts(output, engine.accounts()).context("couldn't write accounts")?;
     Ok(summary)
 }

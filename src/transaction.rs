@@ -61,6 +61,27 @@ pub enum TransactionKind {
     Chargeback,
 }
 
+impl TransactionKind {
+    /// The `type` column's name, e.g. `deposit`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Deposit { .. } => "deposit",
+            Self::Withdrawal { .. } => "withdrawal",
+            Self::Dispute => "dispute",
+            Self::Resolve => "resolve",
+            Self::Chargeback => "chargeback",
+        }
+    }
+
+    /// The amount, for deposits and withdrawals.
+    pub fn amount(&self) -> Option<Decimal> {
+        match self {
+            Self::Deposit { amount } | Self::Withdrawal { amount } => Some(*amount),
+            Self::Dispute | Self::Resolve | Self::Chargeback => None,
+        }
+    }
+}
+
 /// Why a well-formed row isn't a valid transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TransactionError {
@@ -215,6 +236,18 @@ mod tests {
             kind,
         };
         assert_eq!(parse(row).expect("valid row"), expected);
+    }
+
+    #[rstest]
+    #[case::deposit("deposit, 1, 2, 1.5", Some(dec!(1.5)))]
+    #[case::withdrawal("withdrawal, 1, 2, 1.5", Some(dec!(1.5)))]
+    #[case::dispute("dispute, 1, 2,", None)]
+    #[case::resolve("resolve, 1, 2,", None)]
+    #[case::chargeback("chargeback, 1, 2,", None)]
+    fn name_and_amount_match_the_row(#[case] row: &str, #[case] amount: Option<Decimal>) {
+        let kind = parse(row).expect("valid row").kind;
+        assert!(row.starts_with(kind.name()), "{row} named {}", kind.name());
+        assert_eq!(kind.amount(), amount);
     }
 
     #[rstest]

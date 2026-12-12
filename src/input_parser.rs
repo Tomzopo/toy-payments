@@ -4,6 +4,7 @@
 use std::{io, iter};
 
 use csv::{ReaderBuilder, StringRecord, Trim};
+use tracing::trace;
 
 use crate::transaction::{Transaction, TransactionError, TransactionRecord};
 
@@ -57,10 +58,9 @@ pub fn read_transactions<R: io::Read>(
     // Lowercased so `Type, Client, ...` headers match too. A header that fails
     // to read fails again on the first row, so it's reported there.
     let headers = reader.headers().ok().map(|headers| {
+        let headers: StringRecord = headers.iter().map(str::to_ascii_lowercase).collect();
+        trace!(columns = ?headers.iter().collect::<Vec<_>>(), "read header");
         headers
-            .iter()
-            .map(str::to_ascii_lowercase)
-            .collect::<StringRecord>()
     });
     // Reused for every row, so reading doesn't allocate per row.
     let mut record = StringRecord::new();
@@ -84,6 +84,7 @@ fn parse_record(
         .position()
         .expect("records read by a Reader have a position")
         .line();
+    trace!(line, fields = ?record.iter().collect::<Vec<_>>(), "read row");
     if record.len() > COLUMNS {
         return Err(ParseError::TooManyFields {
             line,

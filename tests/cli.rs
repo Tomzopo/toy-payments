@@ -60,6 +60,25 @@ fn verbose_logs_go_to_stderr_and_leave_stdout_clean() {
 }
 
 #[test]
+fn verbosity_levels_add_detail() {
+    let input = "tests/data/dispute_resolve/input.csv";
+    let debug = toy_payments(&["-v", input]);
+    let trace = toy_payments(&["-vv", input]);
+    for out in [&debug, &trace] {
+        assert!(out.status.success(), "stderr: {}", stderr(out));
+        assert_eq!(stdout(out), expected("dispute_resolve"));
+    }
+    if cfg!(debug_assertions) {
+        // -v: each transaction, its balances and dispute state changes.
+        assert!(stderr(&debug).contains("applied"));
+        assert!(stderr(&debug).contains("deposit state changed"));
+        assert!(!stderr(&debug).contains("read row"));
+        // -vv: also each raw row.
+        assert!(stderr(&trace).contains("read row"));
+    }
+}
+
+#[test]
 fn missing_file_fails_with_an_error_and_no_output() {
     let out = toy_payments(&["tests/data/does-not-exist.csv"]);
     assert!(!out.status.success());

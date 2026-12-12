@@ -26,8 +26,15 @@ If any rows were skipped, a summary goes to stderr:
 toy-payments: skipped 0 invalid rows, ignored 1 transaction (run a debug build with --verbose for details)
 ```
 
-`-v` / `--verbose` logs each skipped row and its reason to stderr. Logging is
-only available in debug builds.
+In debug builds, `-v` logs each transaction to stderr: new accounts, balances
+after each change, dispute state changes, and why anything was skipped. `-vv`
+also logs each raw row as read. Logging is compiled out of release builds.
+
+```text
+DEBUG tx{kind=dispute client=1 tx=1}: toy_payments::engine: deposit state changed from=processed to=disputed
+DEBUG tx{kind=dispute client=1 tx=1}: toy_payments::engine: applied available=-3.0 held=10.0 total=7.0 locked=false
+ WARN tx{kind=withdrawal client=2 tx=3 amount=1.0}: toy_payments::pipeline: ignoring transaction err=insufficient available funds
+```
 
 ### Tests
 

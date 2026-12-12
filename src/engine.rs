@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use rust_decimal::Decimal;
+use tracing::{debug, trace};
 
 use crate::{
     account::{Account, AccountError},
@@ -81,17 +82,32 @@ impl Engine {
     /// Returns an [`EngineError`] if the transaction is rejected. Nothing else
     /// changes when this happens.
     pub fn apply(&mut self, tx: Transaction) -> Result<(), EngineError> {
-        let account = self.accounts.entry(tx.client).or_default();
-        let event = match tx.kind {
+        let account = self.accounts.entry(tx.client).or_insert_with(|| {
+            debug!("new account");
+            Account::default()
+        });
+        match tx.kind {
             TransactionKind::Deposit { amount } => {
-                return Self::deposit(&mut self.deposits, account, tx, amount);
+                Self::deposit(&mut self.deposits, account, tx, amount)?;
             }
-            TransactionKind::Withdrawal { amount } => return Ok(account.withdraw(amount)?),
-            TransactionKind::Dispute => DisputeEvent::Dispute,
-            TransactionKind::Resolve => DisputeEvent::Resolve,
-            TransactionKind::Chargeback => DisputeEvent::Chargeback,
-        };
-        Self::dispute_event(&mut self.deposits, account, tx, event)
+            TransactionKind::Withdrawal { amount } => account.withdraw(amount)?,
+            TransactionKind::Dispute => {
+                Self::dispute_event(&mut self.deposits, account, tx, DisputeEvent::Dispute)?;
+            }
+            TransactionKind::Resolve => {
+                Self::dispute_event(&mut self.deposits, account, tx, DisputeEvent::Resolve)?;
+            }
+            TransactionKind::Chargeback => {
+                Self::dispute_event(&mut self.deposits, account, tx, DisputeEvent::Chargeback)?;
+            }
+        }
+        log_applied(account);
+        Ok(())
+    }
+
+    /// How many deposits are stored for possible disputes.
+    pub fn stored_deposits(&self) -> usize {
+        self.deposits.len()
     }
 
     /// Every account seen so far, sorted by client. Pass `.iter()` to
@@ -121,6 +137,7 @@ impl Engine {
             amount,
             state: TransactionState::default(),
         });
+        trace!(stored = deposits.len(), "deposit stored for disputes");
         Ok(())
     }
 
@@ -151,9 +168,22 @@ impl Engine {
             DisputeEvent::Resolve => account.release(deposit.amount)?,
             DisputeEvent::Chargeback => account.chargeback(deposit.amount)?,
         }
+        debug!(from = %deposit.state, to = %next, "deposit state changed");
         deposit.state = next;
         Ok(())
     }
+}
+
+/// Logs that a transaction was applied, with the account's new balances, so a
+/// run can be followed row by row with `--verbose`.
+fn log_applied(account: &Account) {
+    debug!(
+        available = %account.available(),
+        held = %account.held(),
+        total = %account.total(),
+        locked = account.is_locked(),
+        "applied"
+    );
 }
 
 #[cfg(test)]
